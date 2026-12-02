@@ -89,7 +89,6 @@ Every post must contain these four elements, but their order, framing, and surro
 
 **Vary the intro frame** — pick the angle that fits the data, never default to the same opening:
 - *File-concentration angle*: when one file holds 3+ hotspots, open with that file as the protagonist.
-- *Pattern angle* (posts from before hotspots 3.0 only; 3.0 no longer detects patterns): when a single antipattern (e.g. `god_function`) dominates across all hotspots, lead with the pattern rather than any individual function.
 - *Velocity angle*: when all top functions have very recent commit activity, open with the "actively breaking" framing.
 - *Contrast angle*: when a tiny repo has extreme CC values, open with that size-vs-complexity contrast.
 - *Spread angle*: when hotspots span many files with no dominant file, open with the architectural scatter.

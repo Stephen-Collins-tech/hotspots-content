@@ -9,7 +9,7 @@ import sys
 
 BANNED = ["lrs", "decay_score", "churn_index", "activity_risk", "bug-fix fraction", "bug_fix_fraction"]
 PLURAL = re.compile(r"\b(we|we've|we're|we'll|our|ours|us)\b", re.I)
-COMPONENTS = "BandChart|FunctionCard|MetricBar|PatternCloud"
+COMPONENTS = "BandChart|FunctionCard|MetricBar"
 ROW = re.compile(r"^\|\s*`(\w+)`\s*\|\s*([^|]+?)\s*\|\s*([\d.]+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|", re.M)
 HEAD = re.compile(r"^### `(\w+)` — .+$", re.M)
 PATTERN_RULES = {"deeply_nested": ("ND", 4), "complex_branching": ("CC", 10)}
@@ -83,7 +83,7 @@ def main():
         if not h or h.group(1) not in table:
             continue
         # the last section runs to the next H2 and may hold wrap-up prose; stop at chart tags too
-        c = re.split(r"^## |^<(?:BandChart|PatternCloud)\b", c, flags=re.M)[0]
+        c = re.split(r"^## |^<BandChart\b", c, flags=re.M)[0]
         rows_for = table[h.group(1)]
         for key, pat in [("CC", r"(?:(?i:cyclomatic complexity)|\bCC\b)(?: of|:|=)? ?(\d+)"),
                          ("ND", r"(?:(?i:nesting depth)|\bND\b)(?: of|:|=)? ?(\d+)"),
