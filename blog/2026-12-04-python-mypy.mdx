@@ -1,0 +1,114 @@
+---
+title: "mypy's checkexpr.py carries the highest activity risk — 5 functions to address first"
+titleSeo: "mypy code health: checkexpr.py leads the refactoring priority list"
+description: "All five of the highest-risk functions in python/mypy sit in a single file, mypy/checkexpr.py, which was touched 62 times in the last year and was changed on the day of analysis."
+introContent: "Every one of the five riskiest functions in mypy lives in one file, checkexpr.py, and that file changed again on the day I ran the analysis. The risk appears to be concentrated at the module level rather than in a single function."
+pubDate: 2026-12-04
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: false
+repo: "python/mypy"
+commit: "48f345954a44212d653bdbfa3d41c01bc0d25409"
+language: "python"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-04T04:19:44Z"
+clone_depth: 1020
+topRisk: 3.49
+topFunction: "visit_op_expr"
+topFile: "mypy/checkexpr.py"
+qaSection:
+  - question: "What makes the fan-out of 48 in check_callable_call a problem in mypy?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is already a strong coupling signal. `check_callable_call` in mypy/checkexpr.py calls 48 distinct functions, so a change to its logic can interact with a very wide set of collaborators, and testing it in isolation means arranging or stubbing many of them. Python's duck typing and dynamic dispatch mean the real coupling is probably wider than the count suggests, because types are resolved at runtime. Combined with a cyclomatic complexity of 63, a reviewer has to hold many execution paths and many dependencies in mind at once."
+  - question: "How do I reduce cyclomatic complexity and fan-out in python?"
+    answer: "The main technique is extract-method: pull self-contained blocks out of a long function into named helpers, and use decompose-conditional to turn tangled branch conditions into well-named predicates. As a rule of thumb, a cyclomatic complexity above 15 warrants splitting and above 30 warrants immediate attention. A concrete first step in mypy is `check_callable_call`: move the protocol-instantiation check, the abstract-class check and the variadic-unpack validation at the top into one pre-flight validation method. That should remove a meaningful share of the branches without changing behavior, and the new method can be tested on its own."
+  - question: "Is mypy actively maintained?"
+    answer: "Yes, based on this data. All five top hotspots are in the active tier, and each was touched 62 times in the last year with 0 days since its last change, meaning the code changed on the day of analysis. There were also 6 distinct authors in the last 90 days, so the work is not concentrated in one person. In contrast, the highest-risk functions in the mypyc/lib-rt C runtime are quiet: `vgetargskeywordsfast_impl` has 3 touches in the last year and 171 days since its last change, and `Lock_acquire_impl` has 1 touch and 148 days. Active development and high structural complexity are not mutually exclusive, and in checkexpr.py the activity is exactly what makes the complexity matter."
+  - question: "How do I reproduce this analysis?"
+    answer: "Use the hotspots CLI from GitHub and check out commit 48f3459 of python/mypy. Then run `hotspots analyze . --force` from the repository root. The same command works on any local git repo without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that has not been touched in two years scores much lower than one with a complexity of 20 that is touched every week, because the dormant one has lower near-term regression risk. That ordering helps teams spend refactoring effort where it reduces the chance of introducing bugs right now, not only where the code looks complicated in the abstract."
+---
+
+All five of the top hotspots in python/mypy live in one file, mypy/checkexpr.py, so anyone touching expression type checking is working in the highest-ranked cluster of structural risk in the repo. These functions carry activity-weighted risk scores between 3.42 and 3.49, and the file has been touched 62 times in the last year with 0 days since last change, so this is active code rather than a backlog item. mypy is a static type checker for Python; I analyzed 8,958 functions at commit 48f3459, and 1,000 of them landed in the critical band. I would start with `visit_op_expr` and `check_callable_call`, then treat the other three as part of the same review.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `visit_op_expr` | mypy/checkexpr.py | 3.5 | 39 | 5 | 21 |
+| `check_callable_call` | mypy/checkexpr.py | 3.5 | 63 | 4 | 48 |
+| `visit_call_expr_inner` | mypy/checkexpr.py | 3.5 | 60 | 4 | 33 |
+| `visit_index_with_type` | mypy/checkexpr.py | 3.5 | 22 | 5 | 25 |
+| `infer_function_type_arguments` | mypy/checkexpr.py | 3.4 | 32 | 4 | 33 |
+
+<BandChart active='5239' quiet='3719' />
+
+The tier split is worth a glance before the per-function details: 5,239 functions are in active code and 3,719 are quiet. All five of my top hotspots are in the active tier, which is what separates them from the quiet critical functions that show up lower in the ranking (more on those at the end of this section).
+
+One thing to state up front: the five functions share identical file-level history. Each shows 62 touches in the last year, 24 bug-linked commits out of 62 total (a bug-fix rate of 27%), 1 revert, 6 distinct authors in the last 90 days, and a pull-request review comment density of 0.4. Those are properties of checkexpr.py as a file, not of any one function, so I use them as shared context rather than as evidence that a specific function is defective. A bug-linked commit tells me a change to the file was associated with a fix; it does not tell me which function the fix landed in.
+
+### `visit_op_expr` — checkexpr.py
+
+<FunctionCard fn='visit_op_expr' file='mypy/checkexpr.py' risk='3.49' band='critical' cc='39' nd='5' fo='21' touches='62' />
+
+This is the top-ranked function, with an activity-weighted risk score of 3.49. It type checks binary operator expressions, and the source shows why its complexity is high: it opens with a run of early-return special cases (analyzed type expressions like `X | Y`, boolean operators, list multiplication, string and bytes interpolation with `%`), then moves into tuple concatenation with `+`, a dict-versus-TypedDict handling for `|`, and a block gated behind an incomplete-feature flag for precise tuple types. A cyclomatic complexity of 39 means 39 independent paths, each one a test case, and a nesting depth of 5 puts the deepest tuple-handling branches several conditionals down. Fan-out is 21.
+
+<MetricBar label='Cyclomatic Complexity' value='39' threshold='10' max='65' />
+
+The structure suggests that operator-specific logic has accumulated in one body, one operator family at a time. My recommendation: extract the tuple-concatenation branch (the `+` case, including the precise-tuple-types variant) and the `|` dict/TypedDict reverse-method decision into separate helper methods, leaving `visit_op_expr` as a dispatcher. The reverse-operator selection is a self-contained decision and is the cheapest to pull out and test independently.
+
+### `check_callable_call` — checkexpr.py
+
+<FunctionCard fn='check_callable_call' file='mypy/checkexpr.py' risk='3.48' band='critical' cc='63' nd='4' fo='48' touches='62' />
+
+This function has the highest cyclomatic complexity (63) and the highest fan-out (48) of the five, with an activity-weighted risk score of 3.48. Its signature alone takes nine parameters plus a keyword-only flag, which is a signal that it carries a lot of context. The visible code handles normalization of the callee, naming for type objects, Enum call fallbacks, protocol instantiation errors, abstract class instantiation (including a loop that classifies implicitly abstract attributes), and rejection of multiple variadic unpacks. A fan-out of 48 means it directly calls 48 distinct functions, and in a duck-typed codebase the real coupling is likely wider than that number suggests.
+
+<MetricBar label='Fan-out' value='48' threshold='15' max='55' />
+
+The checks at the top of the function (protocol instantiation, abstract instantiation, variadic unpack validation) are pre-flight validations that appear to be independent of the argument-matching and inference work that follows. I would pull those into a single validation step that runs before the main call-checking path. That shrinks the function's path count without changing behavior and gives the validations their own targeted tests.
+
+### `visit_call_expr_inner` — checkexpr.py
+
+<FunctionCard fn='visit_call_expr_inner' file='mypy/checkexpr.py' risk='3.46' band='critical' cc='60' nd='4' fo='33' touches='62' />
+
+With a cyclomatic complexity of 60 and fan-out of 33, this is the second most complex function in the file. The excerpt shows several distinct responsibilities stacked in sequence: TypedDict constructor handling, a validation loop over the second argument of `isinstance` and `issubclass` calls (rejecting Literal, Any, TypedDict, NewType and parameterized aliases), partial-type inference, special handling when the callee is a lambda, and then plugin-name lookup for the callee. The `isinstance` and `issubclass` validation loop is the clearest candidate for extraction, since it is a self-contained block that iterates over its own inputs and reports its own errors.
+
+My recommendation is to move that loop into a named method such as one that validates `isinstance` class arguments, then separate the lambda-context construction into its own helper. Each of those removals takes a block of nested conditionals out of a function that is touched often.
+
+### `visit_index_with_type` — checkexpr.py
+
+<FunctionCard fn='visit_index_with_type' file='mypy/checkexpr.py' risk='3.46' band='critical' cc='22' nd='5' fo='25' touches='62' />
+
+The cyclomatic complexity here (22) is the lowest of the five, but the nesting depth of 5 ties for the deepest, and fan-out is 25. The function analyzes the type of an index expression and dispatches on the base type: variadic tuple normalization, unions (which recurse into the function itself), tuples with literal or slice indexes, TypedDicts, enum and generic type objects, type variables (which also recurse), and special forms, falling back to a `__getitem__` method call. It is a type-dispatch chain, and the recursion on unions and type variables adds control flow that the complexity number does not fully show.
+
+This is the most tractable of the five. The tuple branch, with its slice handling, integer-literal loop and error reporting, is the deepest nested region and could become its own method. After that extraction, what remains is a flat dispatch on the base type, which is easier to read and extend.
+
+### `infer_function_type_arguments` — checkexpr.py
+
+<FunctionCard fn='infer_function_type_arguments' file='mypy/checkexpr.py' risk='3.42' band='critical' cc='32' nd='4' fo='33' touches='62' />
+
+This function infers type arguments for a generic callee and has a cyclomatic complexity of 32, nesting depth of 4, and fan-out of 33, with an activity-weighted risk score of 3.42. The signature has twelve parameters, including two near-duplicate pairs (the callee type and the initial callee type, and the formal-to-actual mapping and its initial counterpart), which hints at the state it carries between inference passes. The excerpt shows an error-filtered first inference pass, a multi-pass argument scheduling step, an attempt to infer using both argument and return-type constraints, and logic for falling back when erasing last-known values would break compatibility with the expected type.
+
+Given the twelve-parameter signature, I would introduce a parameter object to bundle the paired callee and mapping arguments, which makes the call sites and the function body easier to follow. Separately, the last-known-value erasure fallback near the end of the visible code is a distinct decision and a good extraction target.
+
+## Where to start
+
+I would start with `check_callable_call` because it has the highest cyclomatic complexity (63) and fan-out (48) in the file, and the file was changed on the day of analysis. The pre-flight validations at the top are the lowest-risk first extraction. Next, I would take the `isinstance` argument-validation loop out of `visit_call_expr_inner` and the tuple branch out of `visit_index_with_type`, since each is a self-contained block with its own error reporting.
+
+Two caveats on how to read this. First, the shared file-level history (24 bug-linked commits out of 62, one revert) supports prioritizing review of the file, but it does not prove any one of these functions is defective. Second, the shape of the risk is one file with five heavily changed, branch-dense functions. Refactoring one in isolation leaves the other four, so I would sequence the extractions across the file with tests added before each change.
+
+For context, the highest-scoring functions outside this file are all in the C runtime support code under mypyc/lib-rt and are all in the quiet tier, which is why they rank well below the checkexpr.py functions.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/python/mypy
+cd mypy
+git checkout 48f345954a44212d653bdbfa3d41c01bc0d25409
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
