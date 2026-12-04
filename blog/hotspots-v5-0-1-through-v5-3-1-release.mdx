@@ -1,0 +1,53 @@
+---
+title: "hotspots v5.0.1–v5.3.1: an MCP server, a hint, and a regression caught across five PRs"
+category: "product-releases"
+description: "Eight point releases since v5.0.0: two CI-breakage fixes, a new @hotspots/mcp-server package and its own perf fix, a train-eligibility hint, and a v5.3.0 batch of five independently-reviewed fixes that each passed its own policy check but together pushed four shared functions into a regression the tool only caught once everything was merged."
+pubDate: 2026-12-04
+author: "Stephen Collins"
+tags: ["release-notes", "hotspots", "rust", "cli", "mcp"]
+ogImage: "/og.png"
+summary: "v5.0.1/v5.0.2 fixed CI breakage and a cargo-audit vulnerability left over from v5.0.0's subcommand removal. v5.1.0 added an @hotspots/mcp-server package exposing analyze/coordinate/policy_check as MCP tools; v5.1.1 fixed a hardcoded version string and deduped redundant git spawns in it. v5.2.0 added a stderr hint for when a repo has enough fix-commit history to train a ranker; v5.2.1 split a function the hint's own addition had pushed into the critical band. v5.3.0 shipped five independently-reviewed fixes (a scoped-snapshot cache bug, a mislabeled eval/train base-rate pair, a silent .gitignore mutation, collapsed per-file warning spam, a score-saturation note) plus a dependency CVE patch — and running the tool on its own merged history afterward found four functions that no single PR's own policy check had flagged, because each PR's diff looked fine in isolation. v5.3.1 extracted the added logic into named helpers and cleared the regression without changing behavior."
+introContent: "Eight releases since my last one of these, most of them small enough on their own that I wouldn't normally write a post about any single one. What's worth the write-up is the last one: v5.3.0 passed its own dogfooded policy gate five separate times, once per PR, and still shipped a real regression — because the gate checks a PR's own diff, and nothing was checking what five diffs looked like stacked on top of each other until I ran it again after the fact."
+---
+
+Eight point releases landed between v5.0.1 and v5.3.1. None of the first six are big enough to carry a post on their own — a couple of CI-breakage fixes, a new MCP server package, a training hint, two small refactors the tool flagged in its own code. The last one is the one worth slowing down for: v5.3.0 bundled five independently-reviewed fixes, each of which cleared this repo's own dogfooded risk-policy gate on its own PR, and the batch still shipped a regression that gate didn't catch until I pointed it at the merged result.
+
+## Cleaning up after v5.0.0
+
+v5.0.0 collapsed five subcommands into flags on `analyze` and `train`. v5.0.1 and v5.0.2 are the two releases that found what that collapse missed: CI's own workflow files were still calling the now-removed `--mode snapshot` flag, breaking `main`'s pipeline the moment v5.0.0 merged, and `diff --policy` was sharing one exit code between "a real policy violation" and "the tool itself failed to run" — two situations a CI consumer needs to tell apart, and couldn't. Both are the unglamorous kind of fix: delete a dead flag reference, split one exit code into two. A third v5.0.1 fix bumped `cookie` and `url` to patch two RUSTSEC advisories that had started failing the Security workflow on `main`, unrelated to the subcommand work but caught in the same window.
+
+## An MCP server, and the version string it forgot to read
+
+v5.1.0 added `@hotspots/mcp-server` — an MCP server that shells out to the compiled CLI binary and exposes `analyze`, `coordinate`, and `policy_check` as callable tools, plus two sample-history queries backed by a local SQLite log. No reimplemented analysis logic, no network calls; it wraps the same binary everything else in this repo already calls.
+
+v5.1.1 is what came out of actually using it afterward: the server's own `version` field was hardcoded to `'0.1.0'` in the constructor, disconnected from the real version in `package.json` — the kind of thing that's harmless until the package ships its first real version bump and the server starts lying about what it is. Fixed by reading `package.json` at runtime instead. The same release deduped four redundant `git rev-parse` subprocess spawns down to two for `hotspots_review_brief`, which internally calls both the `analyze` and `coordinate` handlers and had each one independently re-resolving the same repo root and HEAD SHA. A short, 2-second-TTL memoization collapses the duplicate spawns without risking meaningfully stale git state.
+
+## A hint that led straight back to the tool's own code
+
+v5.2.0 added a one-line stderr hint: when `analyze` runs on a repo with no trained ranker loaded, and that repo already clears `train`'s own eligibility bar (≥50 functions, enough fix-commit labels in the last year), it now says so — `run hotspots train . to check if it beats the default ranking` — instead of leaving that decision undiscoverable. The eligibility check itself reuses the exact thresholds `train` already enforces, pulled into shared constants specifically so the hint's gate and the real gate can't drift apart from each other over time.
+
+v5.2.1 is the hint's own addition catching up with it: running `hotspots analyze` on this repo afterward put `handle_snapshot_mode` at LRS 11.77, into the critical band, cyclomatic complexity 17. The function had been an orchestration point for snapshot mode for a while and had picked up several unrelated responsibilities inline; the hint's new branch was the one that tipped it over the threshold. The fix was the same move as v5.0.0's `handle_analyze` split — extract into focused helpers, no behavior change, confirmed by rerunning the exact dogfooded check rather than trusting the test suite alone.
+
+## v5.3.0: five fixes, five green policy checks, one regression anyway
+
+v5.3.0 is five fixes landing in one release: a `diff --auto-analyze --scope-to-diff` snapshot that got reused across a wider scope than it actually covered, spuriously marking real functions as "new"; `train`'s eval-time and training-time "base rate" sharing one ambiguous label despite being two different populations; a silent, un-opt-out-able `.gitignore` mutation that had no notice and no flag; one `eprintln!` per skipped generated file instead of a single summary line; and a new advisory note for when the top risk tier is so tightly clustered that the ranking among those functions is noise, not signal. A sixth fix in the same release bumped `cross-spawn` to patch a freshly-disclosed critical CVE, unrelated to the other five but caught by the same CI run.
+
+Each of those five PRs ran this repo's own `diff --policy --auto-analyze` gate against its own diff before merging, and each one passed clean. What the gate can't see from inside a single PR is what five PRs' worth of new branching does to the same handful of shared functions once they're all merged together — and in this case, four of them absorbed enough of the new logic to push into a regression none of the five individual checks had reason to flag:
+
+```
+Policy failures:
+- excessive-risk-regression: hotspots-cli/src/cmd/analyze.rs::analyze_and_persist_at_ref_scoped
+- excessive-risk-regression: hotspots-cli/src/cmd/diff.rs::load_snapshot_or_report
+- excessive-risk-regression: hotspots-cli/src/output/explain.rs::print_explain_output
+- excessive-risk-regression: hotspots-core/src/report.rs::render_text_grouped
+```
+
+`load_snapshot_or_report` had grown two near-identical blocks of auto-analyze-and-map-error logic, one per branch of its match statement. `render_text_grouped` and `print_explain_output` had each picked up their own copy of the same score-saturation-note block, one in the text renderer and one in the explain output, because the two render paths had never shared that logic to begin with. None of this was wrong code — it's what happens when several reasonable, independently-small additions land in the same function without anyone stepping back to look at the sum.
+
+v5.3.1 is the fix: extract what each PR added into its own named helper — `record_scope_metadata`, `use_or_reanalyze_cached_snapshot` plus a shared `auto_analyze_at_ref`, and a `print_saturation_note`/`push_saturation_note` pair shared between the two render paths that used to duplicate it. No behavior change; rerunning `diff v5.2.1 HEAD --policy --auto-analyze` against the result now reports no policy violations at all.
+
+## What I'd take from it
+
+A per-PR policy gate is checking the right thing at the wrong scope. It can tell you a single diff doesn't make one function meaningfully worse — it has no way to know that diff is the third of five landing in the same release, each clean on its own, that together cross a line none of them crossed alone. The fix isn't a smarter per-PR check; it's running the same check again after the fact, against the release as a whole, the way I'd run it against any other diff. Nothing about that is automated yet. It should be.
+
+hotspots v5.3.1 is on npm, PyPI, crates.io, and Homebrew now.
