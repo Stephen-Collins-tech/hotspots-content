@@ -1,0 +1,106 @@
+---
+title: "Spring Boot's JarUrlClassLoader carries the highest activity risk"
+titleSeo: "spring-boot code health: JarUrlClassLoader leads the risk priority list"
+description: "Four of the five highest-risk functions in spring-boot sit in JarUrlClassLoader.java in the loader module, a file touched 15 times in the last year and changed one day before the analyzed commit."
+introContent: "Four of spring-boot's five riskiest functions live in one file, JarUrlClassLoader.java, and all of them changed a day before my analysis. The risk here is a module under active change, not one outlier function."
+pubDate: 2026-12-04
+tags: ["oss", "java", "refactoring", "code-health"]
+draft: true
+repo: "spring-projects/spring-boot"
+commit: "95d5c2990298404e74842a485a9062541c86a712"
+language: "java"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-04T04:11:36Z"
+clone_depth: 5605
+topRisk: 2.43
+topFunction: "loadClass"
+topFile: "loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java"
+qaSection:
+  - question: "What makes the complexity of isValidClassName a problem in spring-boot?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a case that deserves a test. `isValidClassName` in LoadableNames.java has a cyclomatic complexity of 20, with a nesting depth of 3 and fan-out of 9, and it validates class names before the nested-jar loader resolves them. Because the loop carries an escape flag and a package-part flag across iterations, reasoning about one character requires remembering state from earlier characters. It was also touched 6 times in the last year, most recently 1 day before the analyzed commit, so changes to it land in a function with many paths."
+  - question: "How do I reduce cyclomatic complexity in java?"
+    answer: "Use extract-method and decompose-conditional: pull each compound condition into a named predicate so every rule reads as one line. A cyclomatic complexity above 15 warrants splitting, and above 30 warrants immediate attention. A concrete first step for `isValidClassName` is to move the separator-handling condition (separator at the start, at the end, doubled, following an escape, or after an invalid part) into a single named helper, and to write a table-driven test over that helper. That removes several branches from the main loop and makes the character-by-character state easier to follow."
+  - question: "Is spring-boot actively maintained?"
+    answer: "The data says yes for the code I looked at. All five top functions are in the active tier: the four in JarUrlClassLoader.java were touched 15 times in the last year with 4 distinct authors in the last 90 days, and `isValidClassName` was touched 6 times with 2 distinct authors. Each was last changed 1 day before the analyzed commit. Across the repository, 22,596 of 48,879 functions are in the active tier and 26,283 are quiet. The quiet-tier functions I checked, such as `compare` in ZipString.java (2 touches in the last year, 50 days since last change) and `build` in KafkaConfigBuilder.java (2 touches, 79 days), show the slower end of that spread. Active development and structural complexity coexist here, and that combination is what puts the top functions at the top of the list."
+  - question: "How do I reproduce this analysis?"
+    answer: "Use the hotspots CLI from GitHub on a local clone of spring-projects/spring-boot at commit 95d5c29. Run `git checkout 95d5c29` and then `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that has not been touched in two years scores lower than a moderately complex one touched every week, because the dormant one has lower near-term regression risk. This points refactoring effort at code where it reduces the chance of introducing bugs now, not just at code that looks complicated in the abstract. It is a prioritization signal, not a verdict on code quality."
+---
+
+One file dominates this analysis: JarUrlClassLoader.java in the spring-boot loader module holds 4 of the top 5 hotspots. It was touched 15 times in the last year, most recently 1 day before the analyzed commit. Spring Boot is a large Java framework, and this run covers 48,879 functions, 142 of them in the critical band. I would start with `loadClass`: it is critical-band, in an active file, with an activity-weighted risk score of 2.43. That makes it live regression risk, not a backlog item.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `loadClass` | loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java | 2.4 | 5 | 3 | 6 |
+| `isValidClassName` | loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/LoadableNames.java | 2.3 | 20 | 3 | 9 |
+| `createResource` | loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java | 2.3 | 6 | 2 | 3 |
+| `definePackage` | loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java | 2.3 | 4 | 2 | 5 |
+| `findResource` | loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java | 2.3 | 2 | 3 | 4 |
+
+The scale first. Most of the 48,879 functions are not a concern, and the activity split is close to even.
+
+<BandChart active='22596' quiet='26283' />
+
+The interesting part is not the totals but the concentration. Four of my top five entries share one file. That means the review question is not 'which function' but 'what is this module doing, and is its current rate of change safe?' Every function in JarUrlClassLoader.java shows the same 15 touches in the last year and the same 1 day since last change. That is a file-level activity signal, so the ranking among those four is driven by structure, not by differing change histories. The file-level history is also quiet in the way that matters for prioritization: a bug-fix rate of 0%, zero reverts and zero bug-linked commits across 10 recorded commits, with 4 distinct authors in the last 90 days. None of that proves the code is correct, but it means I am flagging change velocity and structure, not past defects.
+
+### `loadClass` — JarUrlClassLoader.java
+
+<FunctionCard fn='loadClass' file='loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java' risk='2.43' band='critical' cc='5' nd='3' fo='6' touches='15' />
+
+This is the override that sits in the path of class loading for Spring Boot's nested-jar loader. From the source excerpt, it validates the class name up front, takes an early exit when an optimized loader is present, and otherwise enables an optimization mode around a nested try/finally while defining the package and delegating to the parent implementation. It also tolerates a race condition when package definition throws an IllegalArgumentException, which the code comments tie to the loader being parallel capable.
+
+The raw numbers are modest: cyclomatic complexity of 5, nesting depth of 3, fan-out of 6. What puts it in the critical band is the combination of nested try blocks, a try/finally that toggles global-feeling optimization state, and the fact that it is the entry point for every class the loader resolves. An activity-weighted risk score of 2.43 in an active file means this is where a subtle ordering or exception-handling change would be felt first.
+
+My recommendation: before the next edit, write characterization tests that pin the three exit paths (invalid name, optimized loader present, jar URLs present) and the race-tolerance branch. Then consider extracting the 'define package, tolerate race' block into a named helper so the inner try/catch nested in a try/finally stops being the first thing a reader has to unpack.
+
+### `isValidClassName` — LoadableNames.java
+
+<FunctionCard fn='isValidClassName' file='loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/LoadableNames.java' risk='2.3' band='critical' cc='20' nd='3' fo='9' touches='6' />
+
+This is the only top-five function outside JarUrlClassLoader.java, and it is the gatekeeper `loadClass` calls first. It has the highest cyclomatic complexity of the five at 20, with fan-out of 9 and 6 touches in the last year across 3 commits and 2 distinct authors in the last 90 days.
+
+<MetricBar label='Cyclomatic Complexity' value='20' threshold='10' max='60' />
+
+The excerpt shows a single loop over the characters of a name, tracking an escape flag and a valid-package-part flag, with several early returns and a compound condition for separator handling. Small helper predicates reference the JVM specification sections for binary names and package names. That is a reasonable decomposition already, but the main loop carries state across iterations through two booleans, and a cyclomatic complexity of 20 means roughly 20 paths to cover in tests.
+
+Because it validates input to a class loader, correctness matters more than the complexity number alone suggests, and the file was changed 1 day before the analyzed commit. My recommendation: build a table-driven test with names that exercise each branch (leading separator, trailing separator, doubled separator, escaped characters, restricted characters, control characters), and consider splitting the separator-handling condition into a named predicate so each rule reads as one line.
+
+**`createResource`, `definePackage` and `findResource` — JarUrlClassLoader.java**
+
+The remaining three entries are close to each other in score, and all three appear to be members of a nested helper class inside the loader that deals with jar-backed resource lookup. They share the file-level activity signal, so I will treat them together.
+
+<FunctionCard fn='createResource' file='loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java' risk='2.3' band='high' cc='6' nd='2' fo='3' touches='15' />
+
+`createResource` has cyclomatic complexity of 6, nesting depth of 2 and fan-out of 3. It checks the jar file and entry, builds a URL from an encoded name, and swallows a malformed-URL failure by returning null. The empty catch block is the item I would look at: a null return for a malformed URL is indistinguishable from 'resource not found' to callers.
+
+<FunctionCard fn='definePackage' file='loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java' risk='2.3' band='high' cc='4' nd='2' fo='5' touches='15' />
+
+`definePackage` has cyclomatic complexity of 4 and fan-out of 5. It looks up an already-defined package, enforces a sealing check by throwing a SecurityException on violation, and otherwise defines the package with an optional manifest. It is small, but it carries a security-relevant rule, and sealing violations are the kind of behavior that rarely gets exercised by accident. I would confirm there is a test that triggers the sealing violation directly.
+
+<FunctionCard fn='findResource' file='loader/spring-boot-loader/src/main/java/org/springframework/boot/loader/net/protocol/jar/JarUrlClassLoader.java' risk='2.29' band='high' cc='2' nd='3' fo='4' touches='15' />
+
+`findResource` has cyclomatic complexity of only 2, but nesting depth of 3 and fan-out of 4: a loop over URLs, a try-with-resources connection, a type-pattern check for the nested jar type, and a null check on the result. Its sibling `findResources` repeats nearly the same loop and branch structure in the excerpt. That duplication is the real maintenance issue, because a fix to one loop has to be remembered in the other. Extracting the shared 'for each URL, connect, create resource' traversal into one method would shrink both.
+
+None of these three is complex in the cyclomatic sense. They rank because they are small, coupled functions in a file that changes often, and because they handle jar connections, package definition and resource URLs that other code depends on. In the high band, they bear watching more than they demand a refactor; the cheapest wins are the sealing-violation test and the duplicated traversal.
+
+## Where to start
+
+I would start with `loadClass`, because it is the highest-scoring function, sits at the entry to class resolution, and lives in a file changed 1 day before the analyzed commit. Next is `isValidClassName`, whose cyclomatic complexity of 20 is the largest structural number in the top five and which guards that entry point. For the rest of JarUrlClassLoader.java, my first action is test coverage for the sealing check, the malformed-URL path and the duplicated traversal, since the file-level history shows no bug-fix commits or reverts to steer by.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/spring-projects/spring-boot
+cd spring-boot
+git checkout 95d5c2990298404e74842a485a9062541c86a712
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
