@@ -1,0 +1,136 @@
+---
+title: "Motion's TransformAnimation.ts carries the highest activity risk in the repo"
+titleSeo: "framer/motion code health: TransformAnimation.ts and projection node lead refactoring priority"
+description: "Three of the five highest-risk functions in framer/motion sit in one file, TransformAnimation.ts, with the remaining two in create-projection-node.ts, and every one is in code touched within the last day."
+introContent: "Three of the five riskiest functions in framer/motion live in a single file, TransformAnimation.ts, and all of them were changed on the day I analyzed it. That makes it a module-level review problem, not a single-function cleanup."
+pubDate: 2026-12-05
+tags: ["oss", "typescript", "refactoring", "code-health"]
+draft: true
+repo: "framer/motion"
+commit: "00dc9a024f3793fdd8f1d7b377cf61d0fd274db4"
+language: "typescript"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-05T11:44:00Z"
+clone_depth: 2344
+topRisk: 3.77
+topFunction: "createGroup"
+topFile: "packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts"
+qaSection:
+  - question: "What makes the fan-out of 80 in createGroup a problem in motion?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is already a strong signal of broad coupling. In `createGroup` it is 80, so a change to that one function can interact with 80 other call targets. That makes it hard to test in isolation, because most meaningful tests need many of those collaborators set up or stubbed. It also means a small edit can have ripple effects that are not visible from the function itself, and in a file touched 57 times in the last year, with its last change 0 days ago, that risk is exercised often."
+  - question: "How do I reduce cyclomatic complexity in typescript?"
+    answer: "The main technique is extract-method combined with decomposing conditionals: pull each distinct decision into a named function that returns a value. A complexity above 15 warrants splitting, and above 30 warrants prompt attention. A concrete first step in motion is `compose`, where the long chain of keyframe comparison conditions can become one named predicate and the function can be split into gather, reconcile, and merge phases, which should cut its cyclomatic complexity of 33 substantially. In TypeScript, also watch for narrowing inside branches, since optional and union-typed values add paths that the complexity count understates."
+  - question: "Is motion actively maintained?"
+    answer: "Yes, based on the data I have. All five of my top hotspots are in the active tier, and 1,711 of the 3,292 functions analyzed are in active code. The TransformAnimation.ts functions were touched 57 times in the last year and the projection node functions 134 times, and all of them were last changed 0 days ago, with 2 and 3 distinct authors respectively in the last 90 days. Active development and high structural complexity are not mutually exclusive, and here the second is a consequence of the first."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from its GitHub repository, then check out the commit I analyzed, 00dc9a0, in a local clone of framer/motion. Run `git checkout 00dc9a0` followed by `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. This helps focus refactoring effort on code where a mistake is most likely to be introduced right now, not just where the code looks complicated in the abstract."
+---
+
+TransformAnimation.ts is the story here: three of the top five hotspots in framer/motion (`createGroup`, `compose`, and `build`) live in that one file, and all three sit in the active tier with an activity-weighted risk score between 3.57 and 3.77. The other two, `createProjectionNode` and `applyProjectionStyles`, share create-projection-node.ts at 3.54 each. Across 3,292 functions I found 76 in the critical band, and every function in my top five is in code that changed the day I ran the analysis, so this code is changing right now. I would start with `createGroup`, because it combines a cyclomatic complexity of 68 with a fan-out of 80 in a file touched 57 times in the last year.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `createGroup` | packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts | 3.8 | 68 | 5 | 80 |
+| `compose` | packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts | 3.7 | 33 | 5 | 13 |
+| `build` | packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts | 3.6 | 25 | 3 | 16 |
+| `createProjectionNode` | packages/motion-dom/src/projection/node/create-projection-node.ts | 3.5 | 211 | 5 | 106 |
+| `applyProjectionStyles` | packages/motion-dom/src/projection/node/create-projection-node.ts | 3.5 | 43 | 3 | 10 |
+
+<BandChart active='1711' quiet='1581' />
+
+The tier split is close to even: 1,711 functions are in active code and 1,581 are quiet. What matters for this post is that all five of my top hotspots are active. The top of this list is driven by change, not just complexity.
+
+Two files account for everything below. I will take TransformAnimation.ts first because it holds three of the five.
+
+## TransformAnimation.ts: three hotspots in one module
+
+The three functions in `packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts` share the same file-level history, so I will state it once. The file has been touched 57 times in the last year, was last changed 0 days ago, and has a bug-fix rate of 9.23% across 65 total commits, with no bug-linked commits, no reverts, and 2 distinct authors in the last 90 days. That is a modest historical defect signal. I read this file as heavy ongoing development by a small number of people, not as a file with a troubled past. The risk is the combination of dense logic and constant change.
+
+The excerpts suggest these three functions are not independent. `createGroup` appears to be a closure that declares the shared mutable state (track sets, a wake timer, flags like needs-build, is-scheduled, is-ended, and has-churned), and `compose` and `build` appear to be inner functions that close over that state. If that reading is right, a change to any one of them can alter assumptions the others rely on, and that is a stronger argument for reviewing them together than their individual scores suggest.
+
+### `createGroup` — TransformAnimation.ts
+
+<FunctionCard fn='createGroup' file='packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts' risk='3.77' band='critical' cc='68' nd='5' fo='80' touches='57' />
+
+<MetricBar label='Fan-out' value='80' threshold='15' max='110' />
+
+This is the top-ranked function in the repository at an activity-weighted risk score of 3.77. By its name and the excerpt, it builds the per-element group that manages transform animations through the Web Animations API: it tracks members, schedules builds with a timer, and writes committed values back as inline styles when the native animation stops.
+
+A cyclomatic complexity of 68 means 68 independent paths, each one a test case in principle. The fan-out of 80 is the number that concerns me most: this one function has a fan-out of 80, so a change here may have a very wide ripple. The excerpt shows a large amount of mutable local state (a dozen-plus `let` bindings and several collections) plus nested helper closures like `sleep`, `has`, and `commit`. That pattern makes the function's behavior depend on the order in which those closures run, which cyclomatic complexity does not capture. In TypeScript, the optional and union-typed state (for example the native animation reference and the timer handle) adds narrowing branches that the count understates.
+
+My recommendation: convert the closed-over state into an explicit, typed state object or small class, and move the leaf helpers (`has`, `commit`, the timer handling) into separately testable units that take that state as a parameter. That alone should cut the function's direct fan-out substantially, and it makes the state transitions visible in one place.
+
+### `compose` — TransformAnimation.ts
+
+<FunctionCard fn='compose' file='packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts' risk='3.66' band='critical' cc='33' nd='5' fo='13' touches='57' />
+
+At an activity-weighted risk score of 3.66, `compose` has a cyclomatic complexity of 33, nesting depth of 5, and fan-out of 13. From the excerpt, it assembles the native keyframes for the group: it collects per-track keyframes, aligns spring curves so the longest-running one sets the shared easing, rejects the combination if tracks disagree beyond a tolerance, and merges keyframe offsets into a single timeline.
+
+Its fan-out is modest compared with `createGroup`, so this one is a branching problem, not a coupling problem. The excerpt shows a long chain of comparison conditions in a single `if` that decides whether tracks can share one animation, and several early `return` exits that produce different outcomes (nothing returned, null, or a composed result). I would not trust any change here without a test per exit path.
+
+My recommendation: pull the 'can these keyframes be shared' comparison into a named predicate, and split the function into three phases (gather native keyframes, reconcile curves, merge offsets). Each phase has a clear input and output, and the early-exit semantics become explicit at the seams instead of buried at depth 5.
+
+### `build` — TransformAnimation.ts
+
+<FunctionCard fn='build' file='packages/motion-dom/src/animation/waapi/transforms/TransformAnimation.ts' risk='3.57' band='critical' cc='25' nd='3' fo='16' touches='57' />
+
+`build` scores 3.57, with a cyclomatic complexity of 25, nesting depth of 3, and fan-out of 16. It looks like the step that runs before a group starts: it finishes tracks that have reached their end, prunes ended tracks, decides whether to demote the group to the main thread, and moves animations back to the compositor when the blockers clear.
+
+This is the lowest-complexity function of the three, and its nesting is shallow. What stands out is the number of distinct outcomes, which in the excerpt include an early return when the group has ended, a demote call under two different conditions, a scroll-timeline branch, and a transition from JS-driven back to compositor-driven. It also mutates flags (`isScheduled`, `needsBuild`, `hasChurned`, `isEnded`) that the sibling functions read, which is how I got to the shared-state concern above.
+
+My recommendation: separate the three concerns (finishing completed tracks, deciding whether to demote, and rebuilding) into distinct functions that return a decision value instead of mutating flags directly. That keeps `build` as a short orchestrator and makes the demotion rules testable without constructing a full group.
+
+## create-projection-node.ts: two hotspots, one very large factory
+
+The other two hotspots live in `packages/motion-dom/src/projection/node/create-projection-node.ts`. The file has been touched 134 times in the last year, was last changed 0 days ago, and has a bug-fix rate of 13.25% across 151 total commits, with 1 revert and 3 distinct authors in the last 90 days. Zero bug-linked commits and a single revert is a light defect trail for a file this busy. The file is changing roughly twice as often as TransformAnimation.ts.
+
+### `createProjectionNode` — create-projection-node.ts
+
+<FunctionCard fn='createProjectionNode' file='packages/motion-dom/src/projection/node/create-projection-node.ts' risk='3.54' band='critical' cc='211' nd='5' fo='106' touches='134' />
+
+<MetricBar label='Cyclomatic Complexity' value='211' threshold='30' max='220' />
+
+This is the most extreme function in the dataset by raw structure: a cyclomatic complexity of 211 and a fan-out of 106. Its activity-weighted risk score is 3.54; on structure alone it dwarfs the TransformAnimation functions.
+
+The excerpt explains why. It is a factory that returns a `ProjectionNode` class, so what the complexity metric counts is effectively the whole class body: a static `create` method, option handling, and presumably the many methods that follow. A complexity of 211 is not one tangled function in the usual sense, it is a large class measured as a single unit. I would still treat that as a real maintenance cost, since the class is defined inside a closure over the platform config (`measureScroll`, `resetTransform`, and so on), which means it cannot be exercised without going through the factory.
+
+The comments in the excerpt also record deliberate constraints: the code is placed here so bundlers can drop projection when it is unused, and a class static cannot be tree-shaken. I would not casually move it, since the file's structure appears to serve bundle-size goals. That makes the recommendation more careful than 'split it up'.
+
+My recommendation: keep the factory boundary for tree-shaking, but extract the method bodies that do not need the platform config into plain module-level functions that take the node as an argument. The class then becomes a thin shell that delegates, the factory stays small, and the extracted functions can be unit-tested directly. Do this incrementally, one method group at a time, because this file is changing constantly and a big-bang refactor would collide with ongoing work.
+
+### `applyProjectionStyles` — create-projection-node.ts
+
+<FunctionCard fn='applyProjectionStyles' file='packages/motion-dom/src/projection/node/create-projection-node.ts' risk='3.54' band='critical' cc='43' nd='3' fo='10' touches='134' />
+
+With a cyclomatic complexity of 43, nesting depth of 3, and fan-out of 10, `applyProjectionStyles` is the narrowest of my five: low coupling, shallow nesting, but a lot of branches. From the excerpt, it writes the style properties the projection owns onto the target element, and it avoids redundant writes by comparing against the last value it wrote. It handles several distinct situations in sequence: a non-lead node being hidden, a reset, a node with no projection yet, and the normal projected case.
+
+The structure is a run of guard clauses, each writing a slightly different combination of visibility, opacity, pointer-events, and transform. That repetition is the likely source of the branch count. The risk is drift: when three branches each write four properties, adding a fifth property means editing all of them and it is easy to miss one.
+
+My recommendation: factor the repeated 'write visibility, opacity, and pointer events' sequences into a small set of named state writers (hidden, reset, shown), and have each guard clause call one. That should cut the branch count meaningfully and gives each visual state a single place where it is defined.
+
+## Where to start
+
+I would begin with TransformAnimation.ts as a unit, and within it `createGroup` first. Its fan-out of 80 and cyclomatic complexity of 68 are the largest in the file, the other two functions appear to depend on state it declares, and the file was touched 57 times in the last year. Making that shared state explicit gives `compose` and `build` something clean to depend on, and I would do it before any further feature work lands in the file.
+
+For create-projection-node.ts, I would not start with a rewrite. The 211 cyclomatic complexity is mostly a large class counted as one function, and the file is constrained by tree-shaking. I would extract the config-independent methods one group at a time, and treat `applyProjectionStyles` as the quick win, since its branch count can drop with a purely local change.
+
+The historical signals are mild across both files: bug-fix rates of 9.23% and 13.25%, no bug-linked commits, and one revert in total. This is not a case of code with a record of defects. It is dense logic in code that changed on the day I looked, and the argument for refactoring is to keep that pace of change safe.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/framer/motion
+cd motion
+git checkout 00dc9a024f3793fdd8f1d7b377cf61d0fd274db4
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
