@@ -1,0 +1,122 @@
+---
+title: "Fastify's fastify.js carries the highest activity risk — 4 functions to address first"
+titleSeo: "fastify code health: fastify.js dominates the technical debt and refactoring priority list"
+description: "Four of the five highest-risk functions in fastify/fastify live in fastify.js, with the factory function itself showing a fan-out of 83."
+introContent: "Four of the five riskiest functions in fastify sit in one file, fastify.js, and all four were last changed 7 days before the analysis. The fifth, onSendEnd in lib/reply.js, sits in a file with a 60% bug-fix rate across its history."
+pubDate: 2026-12-06
+tags: ["oss", "javascript", "refactoring", "code-health"]
+draft: false
+repo: "fastify/fastify"
+commit: "34402707b7743e11e58de0c05f03b455ae7cee41"
+language: "javascript"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-06T11:47:31Z"
+clone_depth: 364
+topRisk: 3.3
+topFunction: "fastify"
+topFile: "fastify.js"
+qaSection:
+  - question: "What makes a fan-out of 83 in fastify's main factory function a problem?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is already a strong signal. The `fastify` function in fastify.js has a fan-out of 83, which means it is coupled to a very large number of other pieces of the codebase. That makes it hard to test in isolation and means a change to almost any collaborator can ripple back into it. In JavaScript the real figure may be higher, since dynamic property access and prototype-based dispatch hide dependencies from static analysis. It also has a cyclomatic complexity of 39 and a nesting depth of 5, so reasoning about it requires tracking many paths as well as many collaborators."
+  - question: "How do I reduce cyclomatic complexity and fan-out in javascript?"
+    answer: "The main techniques are extract-method and decompose-conditional: pull cohesive blocks into named helpers and replace long chains of name-based branching with a lookup table. A cyclomatic complexity above 15 warrants splitting, and above 30 warrants immediate attention. A concrete first step in fastify is `addHook`, which has a cyclomatic complexity of 27 from per-hook-name arity checks; moving those rules into a table keyed by hook name would remove most of the branches. For the factory function, extract construction phases (options, routing, server creation, instance assembly) into separate functions so each one has a narrow set of collaborators."
+  - question: "Is fastify actively maintained?"
+    answer: "The data points to yes. All five of my top hotspots are in the active tier, and four of them in fastify.js each have 46 touches in the last year and 7 days since last change. `onSendEnd` in lib/reply.js has 26 touches in the last year and was changed on the day of the analysis, with 7 distinct authors in the last 90 days. Overall, 302 of 482 functions are in the active tier. Active development and high structural complexity are not mutually exclusive, and here they coincide: the code that changes most is also the most complex."
+  - question: "How do I reproduce this analysis?"
+    answer: "Use the hotspots CLI from GitHub against fastify/fastify at commit 3440270. Run `git checkout 3440270` and then `hotspots analyze . --force`. The same command works on any local git repo without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that has not been touched in years scores lower than a moderately complex one that is edited every week, because the dormant one has less near-term regression risk. That is why `inject`, with a cyclomatic complexity of only 6, still ranks fifth here with a score of 2.93: it sits in a file with 46 touches in the last year. The score is meant to direct refactoring effort to where it reduces the chance of introducing bugs now, not just where code looks complicated in the abstract."
+---
+
+Four of the top five hotspots in fastify/fastify live in a single file, fastify.js: the factory function `fastify`, `addHook`, `processOptions`, and `inject`. All four are in the active tier, with 46 touches in the last year each and 7 days since last change, so this is active code rather than dormant debt. The top function, `fastify`, has an activity-weighted risk score of 3.3, a cyclomatic complexity of 39, and a fan-out of 83. Across the 482 functions I analyzed in this fastify snapshot, 38 are in the critical band, and I would start with fastify.js because it concentrates the highest-ranked risk in one place.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `fastify` | fastify.js | 3.3 | 39 | 5 | 83 |
+| `addHook` | fastify.js | 3.1 | 27 | 4 | 7 |
+| `processOptions` | fastify.js | 3.0 | 22 | 1 | 10 |
+| `onSendEnd` | lib/reply.js | 3.0 | 34 | 3 | 17 |
+| `inject` | fastify.js | 2.9 | 6 | 3 | 6 |
+
+## Codemod / Tooling Files in Results
+
+lib/error-serializer.js appears in the context-only entries as two anonymous functions, with cyclomatic complexity 28 and 11 and nesting depth 5. The excerpt data does not show it, but the file name and the anonymous function names suggest it may be generated code. If it is, I would exclude it with `{ "exclude": ["lib/error-serializer.js"] }` in `.hotspotsrc.json`; I have not confirmed this from the source.
+
+<BandChart active='302' quiet='180' />
+
+The tier split matters here. 302 of the 482 functions are in the active tier, the tier assigned in the analysis. All five of my top hotspots are active, so none of them is dormant debt waiting for a convenient moment. They are complex and in motion.
+
+Before the individual functions, one point about fastify.js as a unit. Four functions share the same file-level history: 49 total commits, 3 of them linked to bugs, a bug-fix rate of 24.49%, no reverts, 4 distinct authors in the last 90 days, and a review-comment density of 2.5. These are file-level signals, so they do not say any one of the four functions is defective. They do say that any change to this file lands in code that other recent changes have also touched, and that is the practical meaning of the concentration. A change to `addHook` and a change to `processOptions` collide in the same file, in the same review queue, with the same small set of authors.
+
+### `fastify` — fastify.js
+
+<FunctionCard fn='fastify' file='fastify.js' risk='3.3' band='critical' cc='39' nd='5' fo='83' touches='46' />
+
+This is the factory that builds the server instance. The excerpt shows it calling option processing, router construction, the 404 router, HTTP handler wrapping, and server creation, then assembling a large instance object keyed by internal symbols, including state, hooks, schema controller, error handler, and content type parser. It then goes on to define public methods inline.
+
+<MetricBar label='Fan-out' value='83' threshold='15' max='90' />
+
+A fan-out of 83 is the standout number. Fan-out counts distinct functions called, and 83 means this one function is coupled to a very wide slice of the codebase. In JavaScript that figure may even undercount, since dynamic property access and prototype-based dispatch hide dependencies from static analysis. A cyclomatic complexity of 39 and a nesting depth of 5 add many execution paths on top of that coupling.
+
+With 46 touches in the last year and 7 days since last change, this is where regressions are most likely to be introduced. My recommendation: split construction into named phases (option processing, router and server setup, instance assembly, public API wiring) so that each phase has a narrow fan-out and can be tested on its own. The excerpt already shows natural seams, such as the separate calls to build the router, the 404 router, and the server.
+
+### `addHook` — fastify.js
+
+<FunctionCard fn='addHook' file='fastify.js' risk='3.15' band='critical' cc='27' nd='4' fo='7' touches='46' />
+
+This function registers lifecycle hooks. From the excerpt, it checks that the instance has not already started, rejects null handlers, validates async-function arity with a separate branch for each of several hook names, adapts disposable objects for the close hook, and then routes each hook name down a different registration path. A nested helper propagates hooks to child instances.
+
+The fan-out is only 7, so coupling is not the issue. The cyclomatic complexity of 27 comes from one long chain of name-based branching, and the arity rules differ per hook name (some compare against 4, some against 0 or 1, the default against 3). That is a table of rules written as control flow. Each rule is a path that needs its own test case, and adding a new hook name means editing the chain.
+
+I would move the per-hook arity expectations and the registration route into a lookup keyed by hook name, leaving `addHook` to validate and dispatch. That would cut the branch count substantially and make the rules readable at a glance. With 46 touches in the last year, this function gets edited often enough that the saving would recur.
+
+### `processOptions` — fastify.js
+
+<FunctionCard fn='processOptions' file='fastify.js' risk='2.99' band='critical' cc='22' nd='1' fo='10' touches='46' />
+
+This function validates and normalizes server options. The excerpt shows a run of guard clauses that throw typed errors for bad option shapes, followed by a long sequence of defaulting assignments, and then calls into router option construction and secured initial config.
+
+The nesting depth of 1 tells me this is flat, sequential code. Its cyclomatic complexity of 22 comes from the number of independent checks and defaults, not from tangled control flow. That is the less worrying kind of complexity: easy to read line by line, but each option added grows the path count and the test matrix. The excerpt also includes a comment explaining why router boolean options are re-read from the validated config, which suggests an ordering subtlety that a refactor needs to preserve.
+
+My suggestion is to group the validations by option family (router, schema controller, Ajv, timeouts) into small helpers called in a fixed order. The flat structure makes this a low-risk extraction, and it would be a good first step in this file because it is the easiest of the three to verify.
+
+### `onSendEnd` — lib/reply.js
+
+<FunctionCard fn='onSendEnd' file='lib/reply.js' risk='2.97' band='critical' cc='34' nd='3' fo='17' touches='26' />
+
+This is the odd one out, in a different file, and I would argue it deserves the most scrutiny of the five. The name and excerpt place it at the final stage of sending a reply. It handles trailer headers, unwraps Response-like payloads into status, headers, and body, and then branches on status code and payload presence to decide which headers to set or remove, including content-length handling for 204, 304, HEAD, and informational statuses.
+
+The file-level history is what sets it apart. lib/reply.js has 25 commits, 4 of them linked to bugs, and a bug-fix rate of 60%. It has 7 distinct authors in the last 90 days and a review-comment density of 12.0, far above the 2.5 for fastify.js. The function itself changed 0 days before the analysis and has 26 touches in the last year. Again, these are file-level signals and do not prove this function is defective. But a cyclomatic complexity of 34 and a fan-out of 17, in a file with heavy review discussion, a high bug-fix rate, and 7 recent authors, is the combination I would review first for correctness.
+
+Much of the branching encodes HTTP rules about which statuses may carry which headers. I would pull those rules into named predicates (for example, whether a status forbids a body) and separate trailer setup, Response unwrapping, and header cleanup into distinct steps. Each HTTP rule can then have a focused test and a reference to the spec text the comments already cite.
+
+### `inject` — fastify.js
+
+<FunctionCard fn='inject' file='fastify.js' risk='2.93' band='critical' cc='6' nd='3' fo='6' touches='46' />
+
+This is the testing helper that simulates requests. The excerpt shows lazy loading of the light-my-request module, a branch on whether the server has started or is closing, and a callback path versus a promise path.
+
+Its cyclomatic complexity of 6 and fan-out of 6 are modest, so its place in the top five comes from the activity side: 46 touches in the last year, 7 days since last change, and a file-level history shared with the other three fastify.js entries. I would not refactor it for its own sake. It is worth watching because it sits in a file where its neighbors change frequently, and the dual callback and promise return paths are an easy place to introduce an inconsistency. A test that exercises both paths against both the started and not-yet-started states is the cheapest protection.
+
+## Where to start
+
+I would start with `onSendEnd` for correctness review and `fastify` for structural work. `onSendEnd` pairs a cyclomatic complexity of 34 with a 60% file-level bug-fix rate and 7 recent authors, so the risk there is about behavior. The `fastify` factory pairs a fan-out of 83 with 46 touches in the last year, so the risk there is about coupling and change collisions. In fastify.js, I would take `processOptions` first because its flat structure makes it the safest extraction, then `addHook`, where a lookup table removes a long branch chain, and only then the factory itself. Four active-tier critical functions in one file mean every one of these changes lands in the same review stream, so sequence them to keep each pull request small.
+
+For wider context, the quiet-tier critical functions I looked at (the two anonymous functions in lib/error-serializer.js at 136 days since last change, and another in lib/logger-factory.js at 116 days) are structural debt with a high blast radius when next touched, but they are not what I would work on first.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/fastify/fastify
+cd fastify
+git checkout 34402707b7743e11e58de0c05f03b455ae7cee41
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
