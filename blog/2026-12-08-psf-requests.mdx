@@ -1,0 +1,116 @@
+---
+title: "Requests' models.py holds 4 of the top 5 functions to address first"
+titleSeo: "psf/requests code health: models.py concentrates the top refactoring priorities"
+description: "Four of the five highest activity-weighted risk functions in psf/requests live in src/requests/models.py, with the fifth in utils.py."
+introContent: "I found that four of the five riskiest functions in psf/requests sit in a single file, models.py, covering multipart encoding, URL preparation, body preparation and response streaming. The fifth, a proxy-bypass check in utils.py, is nearly tied with them on risk."
+pubDate: 2026-12-08
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: false
+repo: "psf/requests"
+commit: "76dfda3dbbe33933fa68700320ad889a3b97aa6a"
+language: "python"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-08T14:12:42Z"
+clone_depth: 118
+topRisk: 1.23
+topFunction: "_encode_files"
+topFile: "src/requests/models.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of `_encode_files` a problem in requests?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a separate case a test has to cover. `_encode_files` has a value of 22, which is well above the moderate threshold of around 10. The multipart body builder branches on argument validity, on the type of each form value, on whether file entries are 2-, 3- or 4-tuples, and on how each file payload is read. A change to any one of those rules has to be checked against all the others, and the function is in code that was touched 12 times in the last year."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The usual technique is extract-method, often combined with decompose-conditional. As a rough guide, I would look at anything above 15 and treat 30 or more as urgent. A concrete first step for `_encode_files` is to move the file-tuple unpacking (the branch on tuple length) into its own helper that returns filename, payload, content type and headers, and to move the form-field flattening into a second helper. That removes both loops' inner branching from the main function and should roughly halve its path count. Each helper can then be tested with a short table of inputs."
+  - question: "Is requests actively maintained?"
+    answer: "All five top hotspots are in the active tier, and four of them show 12 touches in the last year, with `should_bypass_proxies` at 9. Those figures are file-level signals of ongoing development. The same functions have gone 177 to 178 days without a change, so the most recent work is not recent in the sense of this week. Of the 248 functions analyzed, 116 are active and 132 are quiet. Active development and structural debt exist together here: the busiest code is also among the most complex."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis uses the hotspots CLI, which is on GitHub, and I ran it against commit 76dfda3 of psf/requests. Run `git checkout 76dfda3` and then `hotspots analyze . --force` from the repository root. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are hard to understand and also in changing code score highest. A very complex function that nobody has touched in two years scores lower than a moderately complex one that changes every week, because the dormant one has lower near-term regression risk. This points refactoring effort at the places where it reduces the chance of introducing bugs right now. It does not say a function is defective, only that it deserves review first."
+---
+
+Four of the top five hotspots in psf/requests live in src/requests/models.py: `_encode_files`, `prepare_url`, `prepare_body` and `generate`. That makes the module, not any single function, the unit of risk. All five are in the active tier, and the leader, `_encode_files`, has an activity-weighted risk score of 1.23 with 12 touches in the last year, although the last change was 177 days ago. The analysis covers 248 functions at commit 76dfda3, 18 of which land in the critical band, and I would start with `_encode_files` and then read the other three models.py functions together, since they share the same change history.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `_encode_files` | src/requests/models.py | 1.2 | 22 | 4 | 15 |
+| `prepare_url` | src/requests/models.py | 1.2 | 18 | 2 | 16 |
+| `should_bypass_proxies` | src/requests/utils.py | 1.2 | 19 | 5 | 14 |
+| `prepare_body` | src/requests/models.py | 1.2 | 19 | 4 | 16 |
+| `generate` | src/requests/models.py | 1.1 | 9 | 3 | 7 |
+
+<BandChart active='116' quiet='132' />
+
+The tier split is close to even: 116 active functions and 132 quiet ones. Every function in the top five is active, so none of the five is dormant debt. 
+
+The models.py functions share the same file-level history, so their numbers repeat. Each shows 12 touches in the last year and 177 days since last change. Each also carries a bug-fix rate of 33%, no bug-linked commits, no reverts, and a pull-request review comment density of 5.33. I read that as a file with a steady review conversation and no recorded reverts. It is not evidence that any of these functions is defective. These are file-level counts, so they tell me where review attention has gone, not which function drew it.
+
+One caveat on recency: 177 days since last change is a long gap, so the 'active' label rests on the 12 touches in the last year, not on recent commits. I would still treat these as the functions most likely to be changed next, but I would not describe any of them as being edited this week.
+
+### `_encode_files` — models.py
+
+<FunctionCard fn='_encode_files' file='src/requests/models.py' risk='1.23' band='active' cc='22' nd='4' fo='15' touches='12' />
+
+`_encode_files` builds the multipart/form-data body, and it has the highest activity-weighted risk score in the repo at 1.23. Cyclomatic complexity of 22 is well past the moderate range, and I can see why in the excerpt: two argument guards at the top, a loop over form fields with nested type checks for strings, bytes and iterables, then a second loop over files that branches on tuple length (2, 3 or 4 elements) and again on whether the payload is a string, a readable object or None.
+
+<MetricBar label='Cyclomatic Complexity' value='22' threshold='10' max='30' />
+
+Fan-out is 15 and nesting depth is 4. In Python the real coupling is probably wider than 15 suggests, because the code relies on duck typing: `hasattr` checks and `isinstance` branches decide at runtime what each file value is. Each of the tuple-shape and payload-type combinations is a separate test case.
+
+My recommendation is to split the two loops into helpers. One would normalize form fields into a flat list of name and bytes pairs. The other would resolve a single file entry into a filename, payload, content type and headers tuple. The tuple-length branching is a self-contained decision that can be tested with a handful of inputs, and pulling it out should cut this function's complexity by roughly half.
+
+### `prepare_url` — models.py
+
+<FunctionCard fn='prepare_url' file='src/requests/models.py' risk='1.21' band='active' cc='18' nd='2' fo='16' touches='12' />
+
+`prepare_url` has an activity-weighted risk score of 1.21 with cyclomatic complexity of 18 but nesting of only 2. The excerpt shows why: it is a long sequence of early exits and guard clauses rather than deep nesting. It decodes bytes, short-circuits non-HTTP schemes, parses the URL, raises on a missing scheme or host, handles internationalized hostnames, rebuilds the network location, defaults the path, and merges encoded parameters into the query string.
+
+The flat nesting is good news for readability, but fan-out of 16 means many collaborators are involved, and every guard is another path to cover. Because the steps run in strict order, this one decomposes cleanly. I would extract host normalization (the IDNA branch plus the wildcard and leading-dot check) and query merging into their own functions, leaving `prepare_url` as a readable pipeline.
+
+### `should_bypass_proxies` — utils.py
+
+<FunctionCard fn='should_bypass_proxies' file='src/requests/utils.py' risk='1.2' band='active' cc='19' nd='5' fo='14' touches='9' />
+
+This is the only top-five function outside models.py, and it has the deepest nesting of the group at 5. Its activity-weighted risk score is 1.2, with cyclomatic complexity of 19 and fan-out of 14. It has 9 touches in the last year, 178 days since last change, and the same 33% bug-fix rate at the file level, with a review comment density of 2.5, about half that of models.py.
+
+The excerpt shows an environment lookup helper, a branch on whether the hostname is an IPv4 address, and inside that a split between CIDR matching and plain IP equality. The non-IP branch handles hostnames with and without ports and suffix matching. The nesting of 5 comes from stacking those decisions inside the no-proxy block.
+
+<MetricBar label='Nesting Depth' value='5' threshold='4' max='8' />
+
+I would pull the IPv4 matching and the hostname-suffix matching into two separate predicates, each taking the host and the no-proxy entries and returning a boolean. That flattens the nesting, and the matching rules become table-testable. Proxy bypass is also a place where a subtle matching mistake changes where traffic goes, so the extra tests are worth the effort.
+
+### `prepare_body` — models.py
+
+<FunctionCard fn='prepare_body' file='src/requests/models.py' risk='1.15' band='active' cc='19' nd='4' fo='16' touches='12' />
+
+`prepare_body` has an activity-weighted risk score of 1.15, cyclomatic complexity of 19, nesting of 4 and fan-out of 16. From the excerpt it decides how a request body is represented: JSON serialization with an error path, streamed or iterable data with a length lookup and a recorded file position for later rewinds, a rejection when streamed data is combined with files, and then a branch between multipart upload and form-encoded parameters, followed by content-length and content-type headers.
+
+It also calls `_encode_files`, so these two share a call path. A change to multipart handling can surface through `prepare_body`, and I would review them as a pair. My recommendation is to split the streamed-body branch and the JSON branch into helpers that each return a body and a content type, so `prepare_body` becomes a dispatcher. That also isolates the file-position bookkeeping, which is a different concern from encoding.
+
+### `generate` — models.py
+
+<FunctionCard fn='generate' file='src/requests/models.py' risk='1.14' band='active' cc='9' nd='3' fo='7' touches='12' />
+
+`generate` is the outlier. Its cyclomatic complexity is 9, nesting is 3 and fan-out is 7, all modest. It still lands in the critical band with an activity-weighted risk score of 1.14 because it sits in the same frequently changed file as the others. The excerpt shows a nested generator that streams response content: a urllib3 streaming path with several exception types translated into the library's own errors, and a fallback read loop for plain file-like objects.
+
+This is a case where the metrics understate the difficulty. Generators carry hidden control flow, and the consumed-state flag is set only after the stream finishes, so the function's behavior depends on how callers iterate it. I would not refactor it first. I would add tests for each exception translation and for partial consumption, since those are the paths that complexity numbers do not capture.
+
+## Where to start
+
+I would start with `_encode_files` because it has the highest activity-weighted risk score at 1.23 and the highest complexity at 22, and its two-loop structure splits naturally. Then I would take `prepare_body` and `prepare_url` in the same change set, since all three share the same 12 touches in the last year and the same review history. `should_bypass_proxies` is a separate, self-contained job in utils.py, and I would give it to a different reviewer.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/psf/requests
+cd requests
+git checkout 76dfda3dbbe33933fa68700320ad889a3b97aa6a
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
