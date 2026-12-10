@@ -1,0 +1,116 @@
+---
+title: "libevent's HTTP layer carries the highest activity risk: 5 functions in http.c"
+titleSeo: "libevent code health: http.c concentrates the top 5 refactoring priorities"
+description: "All five of libevent's highest-risk functions sit in http.c, spanning request-line parsing, chunked body reading, query parsing, connection error handling and URI parsing, and all were changed on the day of the analysis."
+introContent: "All five of libevent's top-ranked hotspots live in a single file, http.c, and every one of them was modified on the day of the analysis. That makes the HTTP module, not any single function, the review unit."
+pubDate: 2026-12-10
+tags: ["oss", "c", "refactoring", "code-health"]
+draft: false
+repo: "libevent/libevent"
+commit: "d7e23b675629eab2fa8d3caa330c088209fee6f9"
+language: "c"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-10T18:12:40Z"
+clone_depth: 107
+topRisk: 2.44
+topFunction: "evhttp_parse_request_line"
+topFile: "http.c"
+qaSection:
+  - question: "What makes the cyclomatic complexity of 113 in evhttp_parse_request_line a problem in libevent?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and every path is a potential bug surface and a test case you need to write. A value of 10 is moderate and 30 is already high, so 113 is in the extreme range. In `evhttp_parse_request_line`, the excerpt shows a switch on method length that nests a switch on the first character and then compares individual bytes, so adding or changing one HTTP method edits a very large flat structure. Since the function is in the active tier with an activity-weighted risk score of 2.44, 8 touches in the last year, and 0 days since last change, that structure is being edited now."
+  - question: "How do I reduce cyclomatic complexity in C?"
+    answer: "The usual technique is extract-method combined with replacing branching logic with data. A complexity above 15 warrants splitting, and above 30 warrants immediate attention. For `evhttp_parse_request_line` (cyclomatic complexity 113), a first step you can take today is to replace the nested switch statements with a small lookup table of method names, lengths and enum values, then match against the table in a loop; that removes most of the per-method branches in one change. For `evhttp_handle_chunked_read` (cyclomatic complexity 28), extracting the chunk-size-line validation into its own function that returns a size or an error would take a large share of the branching out of the main loop."
+  - question: "Is libevent actively maintained?"
+    answer: "The data points to active work on the HTTP layer: all five top functions are in the active tier, each with 8 touches in the last year and 0 days since last change. The repo-wide split is 1,058 active functions to 1,617 quiet ones, so a meaningful share of the codebase is currently being edited. The file-level history shows 1 distinct author in the last 90 days for http.c, so the recent work may be concentrated in one person, though that is a file-level signal. Active development and high structural complexity are not mutually exclusive, and here they coincide."
+  - question: "How do I reproduce this analysis?"
+    answer: "Use the hotspots CLI from GitHub on a local clone of libevent. I analyzed commit d7e23b6, so run `git checkout d7e23b6` and then `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that has not been touched in two years scores much lower than one with a complexity of 20 that is touched every week, because the dormant one has lower near-term regression risk. That helps teams focus refactoring where it reduces the chance of introducing bugs right now, not just where the code looks complicated in the abstract. In libevent, it is why the five http.c functions, all changed on the day of analysis, outrank quiet but complex functions like `bufferevent_writecb` (activity-weighted risk score of 1.01, 2 touches in the last year, 163 days since last change)."
+---
+
+Five of libevent's five top hotspots live in http.c, and every one of them changed on the day I ran the analysis. The module is the story, not any one function. The top-ranked function, `evhttp_parse_request_line`, has an activity-weighted risk score of 2.44, a cyclomatic complexity of 113, and 8 touches in the last year, with 0 days since last change. It is structurally complex and sitting in changing code, which makes it a strong candidate for early review. libevent is an event-notification library, and my analysis of commit d7e23b6 covered 2,675 functions, 275 of them in the critical band, so the entire top 5 coming from one file stands out.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `evhttp_parse_request_line` | http.c | 2.4 | 113 | 3 | 11 |
+| `evhttp_handle_chunked_read` | http.c | 2.4 | 28 | 3 | 10 |
+| `evhttp_parse_query_impl` | http.c | 2.4 | 19 | 3 | 15 |
+| `evhttp_error_cb` | http.c | 2.4 | 26 | 2 | 15 |
+| `evhttp_uri_parse_with_flags` | http.c | 2.4 | 28 | 2 | 12 |
+
+## Codemod / Tooling Files in Results
+
+The top five hotspots are all in http.c, a first-party source file, so none of them are vendored or third-party code. The context-only list includes `send_document_cb` and `main` in sample/http-server.c, which is example code rather than library code; if you want it out of your results, `{ "exclude": ["sample/"] }` in `.hotspotsrc.json` would do it.
+
+<BandChart active='1058' quiet='1617' />
+
+Across the repo, 1,058 functions are in the active tier and 1,617 are quiet. The top five all sit in the active group, and they all share the same file-level history, which I will come back to. Here is how I would read the file.
+
+First, what the shared signals say. Every one of these five functions reports the same file-level history: 8 touches in the last year, 0 days since last change, a bug-fix rate of 37.5% across 8 commits, 0 bug-linked commits, 0 reverts, 1 distinct author in the last 90 days, and a pull-request review comment density of 4.0. Those are properties of http.c as a whole, not of each function. I treat them as context: a bug-fix rate of 37.5% on a file with this much structural complexity is a reason to prioritize review, but it does not tell me any individual function is defective. The single recent author is worth noting separately, because it means the knowledge of how this file works may be concentrated in one person right now.
+
+The language matters too. This is C, so pointer arithmetic, manual memory management and macros add risk that cyclomatic complexity does not fully capture. And because libevent is a library, the HTTP entry points here are part of what downstream callers build on, so a behavior change inherits a wide blast radius.
+
+### `evhttp_parse_request_line` — http.c
+
+<FunctionCard fn='evhttp_parse_request_line' file='http.c' risk='2.44' band='critical' cc='113' nd='3' fo='11' touches='8' />
+
+<MetricBar label='Cyclomatic Complexity' value='113' threshold='30' max='120' />
+
+I would start with `evhttp_parse_request_line` because it combines the highest activity-weighted risk score in the repo (2.44) with a cyclomatic complexity of 113, which is in the extreme range, and it was changed 0 days ago. The source excerpt shows why the path count is so high: after trimming trailing spaces and splitting the line with string-separator and reverse-search calls, the function switches on the method length, then nests a second switch on the first character of the method, then checks individual bytes to identify each HTTP method. Each of those byte comparisons is a separate execution path and a separate test case.
+
+The nesting depth of 3 and fan-out of 11 are modest. The risk is breadth, not depth: a long, flat, hand-rolled method matcher where adding or modifying one method means editing a sprawling switch. In C, with in-place mutation of the input buffer (the excerpt writes terminators into the line), that is the kind of code where a small edit can quietly break a neighboring case.
+
+My recommendation: replace the nested switch with a small table of method names and enum values, matched by length and bytes, so the parser's control flow stops growing with every supported method. Pin the current behavior with a table-driven test covering every method string, plus near-misses like 'GET' with a wrong second byte, before touching the matcher.
+
+### `evhttp_handle_chunked_read` — http.c
+
+<FunctionCard fn='evhttp_handle_chunked_read' file='http.c' risk='2.38' band='critical' cc='28' nd='3' fo='10' touches='8' />
+
+This function reads chunked HTTP bodies, and it has a cyclomatic complexity of 28 with an activity-weighted risk score of 2.38. The excerpt shows a loop that alternates between reading a chunk-size line and consuming chunk data, with several explicit guards: a null check on the arguments, a check that the buffer length fits in a signed size type, rejection of whitespace, sign and hex-prefix characters before the size is parsed, and overflow checks before the body size is updated. Those guards are the right instincts for parsing untrusted input, and they are also why the path count is high.
+
+What concerns me here is the number of distinct early-return and continue paths inside a single while loop. Each guard returns a status from the same enumeration, so a caller cannot easily tell which check fired without reading the function. I would extract the chunk-size-line parsing into its own function that returns either a validated size or an error, leaving the loop to handle only state transitions. That splits the highest-value validation logic into something I can test in isolation with malformed size lines.
+
+### `evhttp_parse_query_impl` — http.c
+
+<FunctionCard fn='evhttp_parse_query_impl' file='http.c' risk='2.37' band='critical' cc='19' nd='3' fo='15' touches='8' />
+
+Here the standout number is fan-out: 15 distinct functions called, with a cyclomatic complexity of 19. The excerpt shows a function that optionally parses a whole URI, duplicates the query string, splits it on ampersands and equals signs, decodes each value into freshly allocated memory, and adds it to a header list, with a flag-dependent branch for non-conforming queries and for keeping the last value of a repeated key. It uses a goto-based error and cleanup path.
+
+The goto cleanup pattern is a standard and reasonable C idiom, but this function owns several resources at once (the duplicated line, the parsed URI, a decoded value buffer, and the header list that must be cleared on failure). With 15 callees, every one of those calls is a place where the cleanup contract has to hold. I would recommend extracting the per-parameter work (split, validate, decode, insert) into a helper that handles its own allocation, so the outer function only manages the line buffer and the URI. That shrinks the set of resources any single scope has to track.
+
+### `evhttp_error_cb` — http.c
+
+<FunctionCard fn='evhttp_error_cb' file='http.c' risk='2.35' band='critical' cc='26' nd='2' fo='15' touches='8' />
+
+`evhttp_error_cb` is the bufferevent error callback for HTTP connections, with a cyclomatic complexity of 26, a fan-out of 15 and an activity-weighted risk score of 2.35. The excerpt shows a switch over connection states (connecting, reading body, and a long list of states that fall through to the default), followed by flag-dependent handling of close detection, timeouts, EOF and errors, with read-on-write-error special cases and deferred callback scheduling.
+
+My concern is that the function mixes two jobs: deciding what the event means given the connection state, and performing the cleanup, reset, free or reschedule that follows. The auto-free branch, which can free the connection from inside the callback, is the kind of path where a caller that still holds a reference is at risk. I would separate event classification from the actions, so the callback becomes a short dispatcher, and I would write down the ownership rules for when the connection can be freed. The nesting depth of 2 is low, so this is a decomposition job, not an untangling job.
+
+### `evhttp_uri_parse_with_flags` — http.c
+
+<FunctionCard fn='evhttp_uri_parse_with_flags' file='http.c' risk='2.35' band='critical' cc='28' nd='2' fo='12' touches='8' />
+
+This is the public URI parser, with a cyclomatic complexity of 28, a fan-out of 12 and an activity-weighted risk score of 2.35. It is not marked static in the excerpt, which suggests it is part of the library's exported surface, so its behavior is something callers depend on. The comments cite RFC 3986 productions, and the code walks the input in order: scheme, optional authority, path, query, fragment, then a final check that nothing is left over. Each stage allocates or duplicates strings and jumps to a shared error label on failure.
+
+I would treat this as a candidate for stage-by-stage extraction: one helper per URI component, each returning a status and advancing a cursor. The structure already follows the RFC grammar, so the seams are visible. Because it is public API, I would add the extraction behind the existing signature and lean on tests of edge-case inputs (missing scheme, empty authority, stray characters after the fragment) rather than changing the contract.
+
+## Where to start
+
+I would start with `evhttp_parse_request_line`, since it has by far the largest path count and the highest score, and a table-driven method matcher is a contained change. Next I would take `evhttp_handle_chunked_read` for the parse-size extraction, because it handles untrusted input and its guards deserve isolated tests. The remaining three are decomposition candidates that I would schedule as a group, since they share a file, a single recent author, and the same recent edit. Outside the top five, the quiet functions in bufferevent_sock.c and elsewhere are structural debt that I would revisit after http.c.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/libevent/libevent
+cd libevent
+git checkout d7e23b675629eab2fa8d3caa330c088209fee6f9
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
