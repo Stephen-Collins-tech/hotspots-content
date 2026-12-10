@@ -1,0 +1,128 @@
+---
+title: "Ansible's module_utils/basic.py carries the highest activity risk"
+titleSeo: "ansible code health: basic.py technical debt and refactoring priorities"
+description: "All five of ansible's top hotspots sit in lib/ansible/module_utils/basic.py, where complex file-handling and command-execution code is also being changed right now."
+introContent: "I found that all five of ansible's highest-risk functions live in one file, lib/ansible/module_utils/basic.py, and the file last changed 8 days before this snapshot. That concentration matters more than any single function score."
+pubDate: 2026-12-10
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "ansible/ansible"
+commit: "f2f60c4dd04fe666ea26fa00a7365ac1864a6fae"
+language: "python"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-10T18:02:10Z"
+clone_depth: 378
+topRisk: 2.51
+topFunction: "atomic_move"
+topFile: "lib/ansible/module_utils/basic.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of run_command a problem in ansible?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a test case you need to write. `run_command` in lib/ansible/module_utils/basic.py has a cyclomatic complexity of 64, well past the 30 mark that I treat as high. It also calls 46 distinct functions, so a change to any option's handling can reach a lot of code. The signature alone carries around 18 parameters, which explains where many of the branches come from."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The main technique is extract-method: pull a coherent block of branching logic into its own function with a narrow signature. As a rule of thumb, a function above 15 paths deserves a look and one above 30 needs attention now. For `run_command`, I would start by moving argument validation and normalization (type checks, shell versus list handling, path and variable expansion) into a separate function, which should remove a large share of the branches without touching the process-reading logic. A second option is replacing long parameter lists with a small options object, which makes each option's handling easier to isolate."
+  - question: "Is ansible actively maintained?"
+    answer: "The data says yes for the code I looked at. All five top hotspots are in the active tier, each touched 12 times in the last year with 8 days since last change, and 4 distinct authors touched basic.py in the last 90 days. Across the repository, 2,705 of 6,783 functions are in the active tier. The quiet functions are a different picture: `run` in lib/ansible/cli/pull.py was last changed 90 days ago with 2 touches in the last year, and `run` in lib/ansible/plugins/action/fetch.py 105 days ago with 2 touches. Active development and high structural complexity are not mutually exclusive, and here the second is a consequence of the first: the files being changed are also the ones carrying the most complexity."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from its GitHub repository, then check out the analyzed commit with `git checkout f2f60c4` and run `hotspots analyze . --force`. The same command works on any local git repository without configuration. Results depend on the commit history available locally, so use a full clone rather than a shallow one."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the code has changed. Functions that are both hard to understand and in changing code score highest. A very complex function that hasn't been touched in two years scores lower than a moderately complex one that is edited every week, because the dormant one has lower near-term regression risk. This points refactoring effort at code where it reduces the chance of introducing a bug now, not just at code that looks complicated in the abstract."
+---
+
+All five of the top hotspots in ansible/ansible live in a single file, lib/ansible/module_utils/basic.py. Every one of them is in the active tier, with 12 touches in the last year and 8 days since the last change. The leader, `atomic_move`, has an activity-weighted risk score of 2.51, with cyclomatic complexity of 31, nesting depth of 8 and fan-out of 27: complex code in a file that is changing now. The analysis covered 6,783 functions at commit f2f60c4, 759 of them in the critical band, and I would treat basic.py as a module-level review target rather than five separate tickets.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `atomic_move` | lib/ansible/module_utils/basic.py | 2.5 | 31 | 8 | 27 |
+| `run_command` | lib/ansible/module_utils/basic.py | 2.4 | 64 | 4 | 46 |
+| `set_mode_if_different` | lib/ansible/module_utils/basic.py | 2.3 | 22 | 5 | 17 |
+| `set_attributes_if_different` | lib/ansible/module_utils/basic.py | 2.2 | 16 | 5 | 13 |
+| `set_context_if_different` | lib/ansible/module_utils/basic.py | 2.2 | 16 | 4 | 11 |
+
+The first thing I want to say about this file is that the five functions below do not just share a path. They share a change history. Each reports 12 touches in the last year and 8 days since last change, and they carry the same file-level signals, so the file is being edited as a unit. Anyone reviewing a change to one of these functions is working in a file where the neighbors are also moving.
+
+<BandChart active='2705' quiet='4078' />
+
+Across the repository, 2,705 functions are in the active tier and 4,078 are quiet. The top five are all active, which is what makes them a live-risk list rather than a backlog list. The quiet functions I mention near the end are structural debt that nobody is currently changing; these five are different.
+
+On the file-level history: the file shows 12 total commits, 0 bug-linked commits, 0 reverts, and a bug-fix rate of about 17% (2 of those 12 commits). Four distinct authors touched it in the last 90 days. I read that as modest defect history and moderate ownership spread. It does not say these functions are defective. It says the complexity is real and the history gives me no reason to relax about it.
+
+### `atomic_move` — basic.py
+
+<FunctionCard fn='atomic_move' file='lib/ansible/module_utils/basic.py' risk='2.51' band='critical' cc='31' nd='8' fo='27' touches='12' />
+
+I would start with `atomic_move` because it has the highest activity-weighted risk score in the repository (2.51) and the deepest nesting of the five, at 8.
+
+<MetricBar label='Max Nesting Depth' value='8' threshold='4' max='10' />
+
+From the source excerpt, the function tries an `os.rename` first and falls back to a workaround path when the rename fails with one of several errno values (cross-device, permission, busy file and similar). The fallback creates a temporary file, moves the source into it, fixes ownership and timestamps, handles SELinux context, and renames again. It also branches on an unsafe-writes option and on whether destination attributes should be preserved. Those layers explain the nesting: a try inside a try inside a conditional, with error handling at several levels.
+
+A fan-out of 27 means it calls 27 distinct functions. Several of those are filesystem and OS calls that behave differently across platforms, which is where nested fallbacks tend to hide untested combinations. The comments in the excerpt reference vagrant synced folders, vboxfs and CI-specific failures, so some of this logic exists to cover environments that are hard to reproduce locally.
+
+My recommendation: extract the temporary-file fallback into its own function with a narrow contract (take a source, a destination, and the attribute options; return success or raise). That alone would remove several nesting levels from `atomic_move` and give the fallback path a unit-testable surface. I would also write down, per errno, which branch is expected to run, and test those branches with mocked OS errors.
+
+### `run_command` — basic.py
+
+<FunctionCard fn='run_command' file='lib/ansible/module_utils/basic.py' risk='2.42' band='critical' cc='64' nd='4' fo='46' touches='12' />
+
+`run_command` has the highest cyclomatic complexity in the set at 64 and the highest fan-out at 46, with an activity-weighted risk score of 2.42.
+
+<MetricBar label='Cyclomatic Complexity' value='64' threshold='30' max='80' />
+
+The nesting depth is only 4, so this function is wide rather than deep. The excerpt shows a signature with about 18 parameters (shell mode, working directory, environment updates, umask, encoding, a prompt regex, file descriptors, a pre-communicate callback, exception handling) and a long docstring describing how reading stdout and stderr differs from the standard library's communicate. Each of those options is a branch, and 64 independent paths means a thorough test suite needs on the order of 64 cases for this one function.
+
+Fan-out of 46 matters more in Python than the number alone suggests. Calls are resolved at runtime, so some of that coupling is implicit, and I cannot tell from the metrics how much. What the number does tell me is that a change here can reach a lot of code.
+
+My recommendation: split by responsibility. Argument normalization and validation (the type check, shell versus list handling, path and variable expansion) can be one function; environment and umask setup another; process spawn and output reading a third. Pull the argument-handling piece out first. It is the most separable, and it would cut the path count substantially without touching the process-reading logic that the docstring says is subtle.
+
+### `set_mode_if_different` — basic.py
+
+<FunctionCard fn='set_mode_if_different' file='lib/ansible/module_utils/basic.py' risk='2.32' band='critical' cc='22' nd='5' fo='17' touches='12' />
+
+`set_mode_if_different` has a cyclomatic complexity of 22, nesting depth of 5 and fan-out of 17, with an activity-weighted risk score of 2.32.
+
+The excerpt shows it accepting a mode as an integer, an octal string, or a symbolic string, and converting between them inside nested try blocks. It then handles check mode, records before and after values into a diff dictionary, branches on whether `lchmod` exists, and has special handling for symlinks and a list of tolerated errno values. There is also a FIXME comment noting that a comparison against a string causes code to run every time. I would not call that a bug from the data, but it is a documented known quirk in a function that is being edited.
+
+My recommendation: separate mode parsing from mode application. A function that takes whatever the user supplied and returns a validated integer mode would hold the nested try/except conversion logic, and the remaining function could focus on applying the change and building the diff. That also gives the FIXME a clear home.
+
+### `set_attributes_if_different` — basic.py
+
+<FunctionCard fn='set_attributes_if_different' file='lib/ansible/module_utils/basic.py' risk='2.25' band='critical' cc='16' nd='5' fo='13' touches='12' />
+
+`set_attributes_if_different` has a cyclomatic complexity of 16, nesting depth of 5 and fan-out of 13, with an activity-weighted risk score of 2.25.
+
+By its name and the excerpt, it manages file attributes through the `chattr` command, which it finds with a path lookup and runs through `run_command`. It parses a leading plus or minus operator off the attribute string, compares against existing flags, builds the diff, and skips execution in check mode. That makes it a caller of `run_command`, the 64-path function above, so the two are coupled: a behavior change in `run_command` is a change in the environment this function runs in.
+
+The complexity here is moderate by the repository's own standards. My recommendation is the smallest of the five: pull the operator parsing and the diff construction into small helpers, which would bring the nesting down to a level where the control flow reads top to bottom. I would do this after the larger refactors, not before.
+
+### `set_context_if_different` — basic.py
+
+<FunctionCard fn='set_context_if_different' file='lib/ansible/module_utils/basic.py' risk='2.20' band='critical' cc='16' nd='4' fo='11' touches='12' />
+
+`set_context_if_different` has a cyclomatic complexity of 16, nesting depth of 4 and fan-out of 11, with an activity-weighted risk score of 2.20, the lowest of the five.
+
+From the name and excerpt, it compares the current SELinux context of a path with the requested one and applies the difference. It returns early when SELinux is not enabled, handles special SELinux paths, and then loops over context components, keeping the current value where the requested one is unset. Failures from the SELinux library are turned into failure responses with several diagnostic fields attached.
+
+My recommendation: extract the per-component merge loop into a pure function that takes the current and requested context and returns the new one. Pure input-to-output logic with no filesystem or SELinux calls is the easiest kind to test exhaustively, and it covers the most branch-dense part of this function.
+
+## Where to start
+
+I would start with `run_command`, because 64 paths and 46 callees is the largest surface in the set and several of the other four depend on it. Then `atomic_move` for its nesting depth of 8. The three `set_*_if_different` functions share a pattern (expand the path, check mode, build a diff, apply, handle errors) and I would look at a shared helper for the diff and check-mode handling before refactoring each one separately.
+
+For context, the next-highest functions in the data are quiet. `run` in lib/ansible/cli/pull.py has a cyclomatic complexity of 47 and hasn't been changed in 90 days, and `run` in lib/ansible/plugins/action/fetch.py has 38 and hasn't been changed in 105 days. Those are structural debt with high blast radius when next touched, but they are not the live-risk items. The five in basic.py are.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/ansible/ansible
+cd ansible
+git checkout f2f60c4dd04fe666ea26fa00a7365ac1864a6fae
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
