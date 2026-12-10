@@ -1,0 +1,99 @@
+---
+title: "Glide's Cronet integration carries the top activity risk — 4 functions to address first"
+titleSeo: "glide code health: Cronet ChromiumRequestSerializer leads refactoring priority"
+description: "Three of the four highest-risk functions in glide sit in one file, ChromiumRequestSerializer.java in the Cronet integration, all touched six times in the last year and changed three days ago."
+introContent: "I found that one file, ChromiumRequestSerializer.java in glide's Cronet integration, holds three of the four highest-risk functions. All three were changed three days ago, so this is complex, recently changed code concentrated in one module, not a scattered backlog."
+pubDate: 2026-12-10
+tags: ["oss", "java", "refactoring", "code-health"]
+draft: true
+repo: "bumptech/glide"
+commit: "18cc84c71c338573c194d990c49d511ebc0d0d94"
+language: "java"
+hotspots_version: "5.2.1"
+analyzed_at: "2026-12-10T18:09:06Z"
+clone_depth: 126
+topRisk: 2.4
+topFunction: "onReadCompleted"
+topFile: "integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java"
+qaSection:
+  - question: "What makes the cyclomatic complexity of onReadCompleted a problem in glide?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a test case you need to write. `onReadCompleted` in `ChromiumRequestSerializer.java` has a cyclomatic complexity of 17 and a nesting depth of 5, past the moderate range of about 10. The paths come from two configuration options and several catch clauses, and one catch handles a race with `removeListener`. Because the function was last changed 3 days ago, that complexity is in code that is currently changing."
+  - question: "How do I reduce cyclomatic complexity in java?"
+    answer: "The usual technique is extract-method combined with decompose-conditional: move each branch of a large conditional into a well-named method so the original function becomes a short dispatcher. A cyclomatic complexity above 15 is a reasonable trigger for splitting, and above 30 warrants immediate attention. A concrete first step for `onReadCompleted` is to move the discard-on-cancel branch and the catch-out-of-memory branch into their own private methods, which should cut the remaining function's complexity by roughly half. Then add a test per extracted method for the option combination it handles."
+  - question: "Is glide actively maintained?"
+    answer: "The data says yes for the areas I analyzed. All four top functions are in the active tier, and three of them in `ChromiumRequestSerializer.java` were each touched 6 times in the last year and last changed 3 days ago. `handles` in `UriBitmapImageDecoderResourceDecoder.java` was touched 8 times in the last year and was changed today. Active development and structural debt are not mutually exclusive, and in this case the debt sits in the code being edited."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from GitHub, check out the analyzed commit with `git checkout 18cc84c`, and run `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed. Functions that are both hard to understand and in changing code score highest. A function with cyclomatic complexity 80 that hasn't been touched in two years scores lower than one with complexity 20 that is touched every week, because the dormant function has lower near-term regression risk. This helps me focus refactoring effort where it reduces the chance of introducing bugs right now, not just where the code looks complicated in the abstract."
+---
+
+Three of the top four hotspots in glide live in one file, `ChromiumRequestSerializer.java` in the Cronet integration: `onReadCompleted`, `onResponseStarted`, and `removeListener`. All three are in the active tier, all were touched six times in the last year, and all were last changed three days ago, with activity-weighted risk scores of 2.4, 2.29, and 2.2. The scan covered 7,050 functions in glide, 56 of them in the critical band, and I would start with `onReadCompleted` because it is both the most complex of the three (cyclomatic complexity 17, nesting depth 5) and in code that is changing now.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `onReadCompleted` | integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java | 2.4 | 17 | 5 | 10 |
+| `onResponseStarted` | integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java | 2.3 | 9 | 3 | 13 |
+| `handles` | library/src/main/java/com/bumptech/glide/load/resource/bitmap/UriBitmapImageDecoderResourceDecoder.java | 2.2 | 11 | 2 | 11 |
+| `removeListener` | integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java | 2.2 | 14 | 3 | 9 |
+
+<BandChart active='3370' quiet='3680' />
+
+The tier split across the repo is close to even, with 3,370 functions in active code and 3,680 in quiet code. All four of the top hotspots are in the active tier, so none of what follows is dormant debt. These functions are both complex and currently moving. High activity-weighted risk means complex code in changing files. It is not a verdict on the maintainers or on correctness.
+
+The external history I have for this file is mild. Bug-linked commits are 0 and reverts are 0, with 2 distinct authors in the last 90 days. The bug-fix rate is 33% across 6 commits, which means 2 of those 6 were tagged as fixes. That is a modest signal, and it does not show that any specific function here is defective. I read it as supporting context: this file has recently needed corrections, and it is still being edited.
+
+### `onReadCompleted` — ChromiumRequestSerializer.java
+
+<FunctionCard fn='onReadCompleted' file='integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java' risk='2.4' band='critical' cc='17' nd='5' fo='10' touches='6' />
+
+This is the Cronet callback that fires when a chunk of the response body has been read, and it decides what happens next: request another buffer, cancel, or surface a failure. The excerpt shows it branching on two configuration options, one for discarding buffers on cancel and one for catching buffer out-of-memory errors. Those options produce three separate paths through the method, each with its own try/catch structure and cancellation handling.
+
+<MetricBar label='Cyclomatic Complexity' value='17' threshold='10' max='60' />
+
+The nesting depth of 5 comes from the discard-on-cancel path. It takes a lock to snapshot cancellation state, then calls into the buffer builder outside that lock, then handles an `IllegalStateException` that a comment in the code says is expected when `removeListener` runs concurrently. That comment matters. This function has a documented race with a sibling function in the same file, so you cannot review it in isolation.
+
+My recommendation is to pull each configuration branch into its own private method, so the callback becomes a short dispatcher over three named strategies. The concurrent-discard handling in particular deserves a method name and a focused test, because the current shape buries a threading contract inside a nested catch block. With a cyclomatic complexity of 17, each configuration combination is a test case you would otherwise have to remember.
+
+### `onResponseStarted` — ChromiumRequestSerializer.java
+
+<FunctionCard fn='onResponseStarted' file='integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java' risk='2.29' band='critical' cc='9' nd='3' fo='13' touches='6' />
+
+`onResponseStarted` has the more modest cyclomatic complexity of 9, but a fan-out of 13, the highest of the four. It records the response start time, then branches on the same two options as `onReadCompleted`, building either a discardable or a plain buffer queue builder, allocating the first buffer, and handling allocation failure. Because the logic is shaped like `onReadCompleted`, the two callbacks are likely to drift apart as the options evolve. I would extract buffer-builder setup into one helper shared by the option branches, which also cuts the fan-out of the callback itself.
+
+<FunctionCard fn='removeListener' file='integration/cronet/src/main/java/com/bumptech/glide/integration/cronet/ChromiumRequestSerializer.java' risk='2.2' band='critical' cc='14' nd='3' fo='9' touches='6' />
+
+`removeListener` handles a consumer detaching from an in-flight request. From the excerpt it does its bookkeeping inside a synchronized block, then performs the discard and the cancel outside it. It carries early returns keyed on the same options plus a job-identity guard, which accounts for most of its cyclomatic complexity of 14. The code comments describe races that are 'harmless' and a conditional job-map removal, so the correctness of this method depends on reasoning about interleavings, not just branches. I would put a named predicate on the early-return conditions, for example one that answers 'is this removal a no-op', so the lock-protected section reads as a short sequence of state changes. I would also write down the interleavings this method tolerates in a test.
+
+The broader point for these three is the coupling between them. `removeListener` discards a buffer builder that `onReadCompleted` may be using, and `onResponseStarted` publishes that builder under the same lock. A change to one callback's locking or option handling can alter the assumptions of the other two, and all three changed three days ago.
+
+### `handles` — UriBitmapImageDecoderResourceDecoder.java
+
+<FunctionCard fn='handles' file='library/src/main/java/com/bumptech/glide/load/resource/bitmap/UriBitmapImageDecoderResourceDecoder.java' risk='2.24' band='critical' cc='11' nd='2' fo='11' touches='8' />
+
+This is the outlier, in a different layer of the codebase and with a different shape. It is the decision method for whether this decoder should take a given URI. It has a cyclomatic complexity of 11, a shallow nesting depth of 2, and a fan-out of 11. It also has the most activity of the four, with 8 touches in the last year and a change as recent as today (0 days since last change), though with only 1 distinct author in the last 90 days.
+
+The excerpt shows a chain of early returns: an explicit video-frame check that differs depending on a constructor flag, a URI scheme allow-list, a media-store video check, then a MIME type check that excludes GIFs and raw formats. The flag-dependent branch with its long explanatory comments suggests this method has been adjusted several times to handle edge cases around video frames and null MIME types. That fits the 8 touches. The bug-fix rate for the file is 25% (2 of 8 commits), again modest context and not evidence of a defect.
+
+The structure here is flat, so the risk is a different kind from the Cronet file. It is a rule list that grows by accretion. I would split it into a small number of named predicates, such as one for video-frame rejection, one for supported scheme, and one for MIME acceptance, and unit test each against a table of URIs. That keeps each edit from requiring a re-read of the entire decision chain.
+
+## Where to start
+
+I would start with `onReadCompleted`, then review `removeListener` and `onResponseStarted` in the same pass, because the three share locking assumptions and the same configuration options. Treat `ChromiumRequestSerializer.java` as one refactoring unit, not three tickets: extracting per-option strategies once would reduce the complexity of all three callbacks and make the concurrency contract explicit. After that, `handles` is a cheaper win, since its complexity is flat and a table-driven test would lock in the current behavior before the next edit.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/bumptech/glide
+cd glide
+git checkout 18cc84c71c338573c194d990c49d511ebc0d0d94
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
