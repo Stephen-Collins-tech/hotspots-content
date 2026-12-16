@@ -1,0 +1,112 @@
+---
+title: "httpx's URL parsing carries the highest activity risk — 5 functions to address first"
+titleSeo: "httpx code health: urlparse complexity leads refactoring priority"
+description: "In encode/httpx, urlparse in httpx/_urlparse.py has cyclomatic complexity 42, more than five times the 8 seen in the fifth-ranked function, and it sits alongside encode_host in the same file."
+introContent: "One function in httpx, urlparse, has a cyclomatic complexity of 42, while the fifth-ranked hotspot sits at 8. I think that gap makes it a different kind of problem from the rest of the list."
+pubDate: 2026-12-16
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: false
+repo: "encode/httpx"
+commit: "e347fb5e93b91f7cf63a575f595f33db8d90fe20"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-16T14:09:40Z"
+clone_depth: 7
+topRisk: 0.76
+topFunction: "urlparse"
+topFile: "httpx/_urlparse.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of urlparse a problem in httpx?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a place a bug can hide and a case that needs a test. `urlparse` in `httpx/_urlparse.py` has a cyclomatic complexity of 42 and a fan-out of 29, against 8 for the fifth-ranked function. A value of 10 is moderate and 30 or more is high, so this function is well past the point where I can hold all of its paths in my head. The practical cost is that any change to URL handling needs test coverage across dozens of paths and many collaborators."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The main technique is extract-method: split a long function into helpers, each with a single responsibility. Anything above 15 paths is worth splitting, and above 30 deserves prompt attention. For `urlparse`, a good first step is to extract the duplicated 'reject non-printable ASCII' check, which appears once for the whole URL and again for each component, into one helper, then pull out the keyword normalization and per-component validation phases. That should bring each piece well under half of the original 42."
+  - question: "Is httpx actively maintained?"
+    answer: "In this snapshot, all 338 functions are in the quiet tier, and each of the top five was touched once in the last year and hasn't been changed in 276 days. That tells me this particular commit sits in a stretch of low code churn, not that the project is abandoned; I would not draw a conclusion about the project's overall health from one snapshot. High structural complexity and low recent activity can coexist, and here they do: `urlparse` is complex but dormant, which makes it overdue for refactoring more than urgent."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from its GitHub repository, clone encode/httpx, and run `git checkout e347fb5` to land on the analyzed commit. Then run `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently a file has changed, so functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that hasn't been touched in two years scores lower than one with a complexity of 20 that changes every week, because the dormant one has lower near-term regression risk. In this httpx snapshot every function is quiet, so the scores mostly reflect structure, and the top value is 0.76 for `urlparse`. The ranking is a way to decide where review and refactoring effort goes first, not a verdict on code quality."
+---
+
+`urlparse` in `httpx/_urlparse.py` has a cyclomatic complexity of 42, compared with 8 for the fifth-ranked function, `encode_request` — a 34-point gap that puts it in a different category from everything else on the list. All 338 functions in this snapshot (17 of them critical) are in the quiet tier, so `urlparse` is structural debt with a high blast radius when it is next touched, not a live regression risk: it was changed once in the last year and hasn't been changed in 276 days. I would start there, and treat `encode_host`, which lives in the same file, as its natural companion.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `urlparse` | httpx/_urlparse.py | 0.8 | 42 | 3 | 29 |
+| `encode_host` | httpx/_urlparse.py | 0.6 | 8 | 2 | 10 |
+| `_send_handling_redirects` | httpx/_client.py | 0.5 | 8 | 3 | 8 |
+| `handle_async_request` | httpx/_transports/asgi.py | 0.5 | 6 | 2 | 14 |
+| `encode_request` | httpx/_content.py | 0.5 | 8 | 1 | 7 |
+
+<BandChart active='0' quiet='338' />
+
+Every function in this snapshot of encode/httpx (commit e347fb5) is in the quiet tier. That changes how I read the list. Nothing here is a live regression risk in the sense of code being rewritten this week. These are places where complexity has accumulated and the next change will cost more than it should. The external history signals back that up: all five top functions have zero bug-linked commits, a bug-fix rate of 0%, no reverts, and no distinct authors in the last 90 days. None of that proves the code is correct, but it means I am framing these as maintainability debt, not as a defect hunt.
+
+The five functions come from four files, but two of them share `httpx/_urlparse.py`, and that file is where I would spend my first hour.
+
+### `urlparse` — httpx/_urlparse.py
+
+<FunctionCard fn='urlparse' file='httpx/_urlparse.py' risk='0.76' band='critical' cc='42' nd='3' fo='29' touches='1' />
+
+<MetricBar label='Cyclomatic Complexity' value='42' threshold='10' max='50' />
+
+This function has an activity-weighted risk score of 0.76, the highest in the snapshot, and it is the only function in the top five with a cyclomatic complexity above 8. It was touched once in the last year and hasn't been changed in 276 days.
+
+From the excerpt, the function does a lot of distinct jobs in sequence. It enforces a maximum URL length, rejects non-printable ASCII characters, and then normalizes several keyword arguments: it coerces a port to a string, splits a combined host-and-port value, folds username and password into a single userinfo string, splits a raw path into path and query, and wraps IPv6 hosts in brackets. After that it loops over the keyword arguments to validate each component by length, by non-printable characters, and against a per-component regular expression, before finally matching the full URL against a regular expression. That is a long chain of independent if-blocks, which explains the 42 paths even with a nesting depth of only 3.
+
+The fan-out of 29 is the other number I would not skip. In Python, with duck typing and runtime dispatch, that many distinct callees usually means more implicit coupling than the count suggests. Together with the cyclomatic complexity, it means a full set of tests has to cover roughly 42 paths across a wide surface of collaborators.
+
+The length check and the non-printable-character check appear twice, once for the whole URL and once per component inside the loop, with nearly identical error construction. That duplication is the cheapest first extraction. My recommendation is to split the function along its own comment headers: one helper for the initial URL checks, one for keyword normalization (port, netloc, userinfo, raw path, IPv6 host), and one for per-component validation. Each helper should land well under a cyclomatic complexity of 42, and the shared 'reject non-printable ASCII' logic collapses into a single function. Because the function is quiet, I would do this as a pure refactor, with tests written against current behavior first.
+
+### `encode_host` — httpx/_urlparse.py
+
+<FunctionCard fn='encode_host' file='httpx/_urlparse.py' risk='0.57' band='critical' cc='8' nd='2' fo='10' touches='1' />
+
+This function has an activity-weighted risk score of 0.57 and hasn't been changed in 276 days. Its cyclomatic complexity is 8 and its nesting depth is 2, so it is not hard to read on its own. What puts it in the critical band is the fan-out of 10 on a function this short, in a file that also contains the `urlparse` outlier.
+
+The excerpt shows an if/elif chain that dispatches on the shape of the host: empty, IPv4-style, IPv6-style in brackets, plain ASCII, and finally IDNA. Each branch validates and returns, with an InvalidURL raised on failure. That structure is easy to test one branch at a time, and I would write exactly those five tests before anyone touches `urlparse`, since `urlparse` feeds hosts into this logic. My recommendation is modest: leave the function alone, and use it as the template for how I would like `urlparse` to look after extraction, small branches with a single exit each.
+
+### `_send_handling_redirects` — httpx/_client.py
+
+<FunctionCard fn='_send_handling_redirects' file='httpx/_client.py' risk='0.53' band='critical' cc='8' nd='3' fo='8' touches='1' />
+
+This function has an activity-weighted risk score of 0.53, a cyclomatic complexity of 8, a nesting depth of 3, a fan-out of 8, and hasn't been changed in 276 days. From the excerpt, it is an async loop that checks the redirect limit, runs request hooks, sends a single request, runs response hooks, records history, and either returns the response or builds a redirect request and continues. A broad exception handler closes the response before re-raising.
+
+The numbers are unremarkable in isolation. What I would flag is the combination of a loop, a try block, and several awaited calls inside it: a loop plus cleanup-on-error paths is where subtle resource-handling mistakes tend to live, and a nesting depth of 3 is just enough to make the control flow harder to hold in my head. I would not refactor it. I would add or confirm tests for three exits: too many redirects, redirect not followed (next request stored), and an exception inside a hook that must still close the response.
+
+### `handle_async_request` — httpx/_transports/asgi.py
+
+<FunctionCard fn='handle_async_request' file='httpx/_transports/asgi.py' risk='0.53' band='critical' cc='6' nd='2' fo='14' touches='1' />
+
+This function has an activity-weighted risk score of 0.53, a cyclomatic complexity of only 6, a nesting depth of 2, and a fan-out of 14. It hasn't been changed in 276 days. The low cyclomatic complexity is slightly misleading, because the excerpt shows two nested async callables, a receive function and a send function, that share state with the outer function through nonlocal variables. That shared mutable state is not counted in the cyclomatic number, but it is where I would look first when reasoning about behavior.
+
+The path is an ASGI transport, so it builds a request scope, wires up receive and send callbacks, runs the application, and then assembles a response, with a branch for app exceptions depending on a flag. The fan-out of 14 reflects that breadth. My recommendation is to leave the structure alone and make sure the transport has tests for the exception-raising and non-raising modes and for HEAD requests, since the excerpt skips body collection for that method.
+
+### `encode_request` — httpx/_content.py
+
+<FunctionCard fn='encode_request' file='httpx/_content.py' risk='0.51' band='critical' cc='8' nd='1' fo='7' touches='1' />
+
+This function has an activity-weighted risk score of 0.51, a cyclomatic complexity of 8, a nesting depth of just 1, and a fan-out of 7. It hasn't been changed in 276 days. It is the simplest function on the list and the one I would worry about least. The excerpt is a flat if/elif dispatch: a legacy branch that warns when raw data is passed in the form-data argument, then content, files, form data, and JSON in priority order, with an empty-body fallback.
+
+Its presence in the critical band says more about how the scoring works than about the code: with every function in the quiet tier, the ranking is driven by structure, and a flat dispatcher with eight paths still lands near the top. I would use it as a checklist item, confirming that each of the four content types and the deprecation warning has a test, and otherwise leave it alone.
+
+## Where to start
+
+I would start with `urlparse`, and I would do it in two steps. First, write characterization tests covering its length limits, control-character rejection, each keyword normalization, and the per-component regular-expression checks. Second, extract the three phases the code's own comments already name, and fold the duplicated non-printable-character check into one helper. Then add branch-level tests for `encode_host`, since it sits directly behind `urlparse` in the same file. The other three functions are worth a test review, not a rewrite. Because everything in this snapshot is quiet, there is no urgency from active churn; the point of doing this now is to make the next change to URL handling cheaper.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/encode/httpx
+cd httpx
+git checkout e347fb5e93b91f7cf63a575f595f33db8d90fe20
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
