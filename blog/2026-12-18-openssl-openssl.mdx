@@ -1,0 +1,96 @@
+---
+title: "OpenSSL's EC and Ed25519 code carries the highest activity risk — 5 functions"
+titleSeo: "openssl code health: Ed25519 and EC multiplication lead the technical debt and refactoring list"
+description: "Across 20,522 functions, the top five by activity-weighted risk split between crypto/ec (Ed25519 sign and verify, ossl_ec_wNAF_mul) and the dtlslistenerecho demo, and all five are in quiet files."
+introContent: "I ran openssl/openssl through Hotspots and the top five are all quiet: an elliptic-curve multiplication routine unchanged for 79 days with a cyclomatic complexity of 79, two Ed25519 functions, and two DTLS demo handlers. Quiet does not mean harmless, because the next person to touch any of them inherits a lot of branching at once."
+pubDate: 2026-12-18
+tags: ["oss", "c", "refactoring", "code-health"]
+draft: true
+repo: "openssl/openssl"
+commit: "16ca9e0e370e2c6551ce807ed9e7974ee2d698c4"
+language: "c"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-18T09:26:36Z"
+clone_depth: 3416
+topRisk: 1.56
+topFunction: "ossl_ed25519_verify"
+topFile: "crypto/ec/curve25519.c"
+qaSection:
+  - question: "What makes the cyclomatic complexity of 79 in ossl_ec_wNAF_mul a problem in openssl?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a test case you need. A value of 10 is moderate, 30 is high, and 79 in ossl_ec_wNAF_mul, combined with nesting seven levels deep, means a reviewer has to track a large amount of state (window sizes, precomputation tables, block-splitting counters) while following many branches. In C, where the function also manages allocation and a shared cleanup path, that raises the cost of every future edit. The function has 6 touches in the last year and has gone 79 days since its last change, and its external history is clean, so I read this as maintainability debt, not a known defect."
+  - question: "How do I reduce cyclomatic complexity in c?"
+    answer: "The main technique is extract-method: pull self-contained phases out into their own functions with a clear contract. A cyclomatic complexity above 15 warrants splitting, and above 30 warrants prompt attention. For ossl_ec_wNAF_mul, a first step you can take today is to extract the early block that dispatches secret-scalar cases to the ladder implementation and the precomputation setup, which should remove a large share of the paths from the main function. Write tests around each extracted piece first, then move code."
+  - question: "Is openssl actively maintained?"
+    answer: "The wider repository looks active: 12,698 of 20,522 functions sit in files in the active tier. The five functions I singled out are all quiet, with ossl_ec_wNAF_mul unchanged for 79 days (6 touches in the last year), the Ed25519 pair, ossl_ed25519_verify and ossl_ed25519_sign, unchanged for 49 days (4 touches each), and run_client and handle_connection unchanged for 77 days (5 touches each). Active development and high structural debt coexist here, and the quiet critical functions are the ones worth preparing for before the next change."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from its GitHub repository, then clone openssl/openssl and run `git checkout 16ca9e0` to match the commit I analyzed. Run `hotspots analyze . --force` from the repository root. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed. Functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that hasn't been touched in two years scores lower than one with a complexity of 20 touched every week, because the dormant one carries less near-term regression risk. This helps focus refactoring where it reduces the chance of bugs being introduced now, not just where code looks complicated in the abstract."
+---
+
+`ossl_ec_wNAF_mul` in crypto/ec/ec_mult.c has gone 79 days without a change. It carries a cyclomatic complexity of 79 and nesting seven levels deep, which makes it a trap for whoever has to modify it next, though not an emergency today. OpenSSL is a TLS and cryptography library, and this analysis covers 20,522 functions, of which 3,987 land in the critical band. All five top hotspots are in the quiet tier, so I read this as structural debt with a high blast radius when next touched, not as live regression risk.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `ossl_ed25519_verify` | crypto/ec/curve25519.c | 1.6 | 21 | 3 | 14 |
+| `run_client` | demos/dtlslistenerecho/main.c | 1.6 | 19 | 4 | 32 |
+| `handle_connection` | demos/dtlslistenerecho/main.c | 1.5 | 27 | 3 | 14 |
+| `ossl_ed25519_sign` | crypto/ec/curve25519.c | 1.5 | 20 | 1 | 13 |
+| `ossl_ec_wNAF_mul` | crypto/ec/ec_mult.c | 1.4 | 79 | 7 | 22 |
+
+<BandChart active='12698' quiet='7824' />
+
+The tier split above shows most of the repository's functions (12,698 of 20,522) sit in files that are being worked on. The five functions I picked out are different: every one of them is in the quiet tier, and each has gone between 49 and 79 days without a change. That shapes how I rank them. I am not arguing that these are being edited recklessly. I am arguing that they are complicated enough that the next edit deserves preparation.
+
+The five break into three groups: the elliptic-curve scalar multiplication routine, the Ed25519 sign/verify pair, and the two DTLS echo demo handlers.
+
+**`ossl_ed25519_verify` and `ossl_ed25519_sign` — curve25519.c**
+
+<FunctionCard fn='ossl_ed25519_verify' file='crypto/ec/curve25519.c' risk='1.56' band='critical' cc='21' nd='3' fo='14' touches='4' />
+
+`ossl_ed25519_verify` has the highest activity-weighted risk score in the repository at 1.56, with a cyclomatic complexity of 21, nesting depth 3 and fan-out of 14. It hasn't been changed in 49 days and has four touches in the last year.
+
+The excerpt shows where the branching comes from: parameter checks on the context string and the domain flags, a byte-by-byte range check on the second half of the signature that compares against a constant in little-endian order, public-key decoding, negation of two field elements, an SHA-512 fetch, and a chain of digest calls that bail out through a shared error path. None of that is surprising for signature verification. The score is high because all of it lives in one function, not because anything looks wrong.
+
+<FunctionCard fn='ossl_ed25519_sign' file='crypto/ec/curve25519.c' risk='1.47' band='critical' cc='20' nd='1' fo='13' touches='4' />
+
+`ossl_ed25519_sign` sits in the same file with a cyclomatic complexity of 20, nesting depth 1 and fan-out of 13, also 49 days since last change. Its structure is flatter: a run of guarded steps chained with short-circuit conditions, all funnelling to one cleanup label that wipes the nonce and the hashed secret scalar buffer before returning. The low nesting depth means the complexity count comes from the number of conditions, not from deep control flow, which is easier to live with.
+
+Both functions share the same context-string validation and the same hash-initialization pattern, and both have clean external signals: no bug-linked commits, no reverts, a bug-fix rate of 0%, four total commits and one distinct author in the last 90 days. I would treat this pair together. A small helper for the shared context and flag validation would remove duplicated branches from both functions, and the digest-update sequences could share a wrapper. I would keep any change here narrow and test-driven, since this is signature code and the known-answer vectors are the safety net. The verify function's range check on the signature scalar is the piece I would extract first, because it has the deepest nesting (3) and a self-contained purpose.
+
+**`run_client` and `handle_connection` — dtlslistenerecho/main.c**
+
+<FunctionCard fn='run_client' file='demos/dtlslistenerecho/main.c' risk='1.55' band='critical' cc='19' nd='4' fo='32' touches='5' />
+
+<FunctionCard fn='handle_connection' file='demos/dtlslistenerecho/main.c' risk='1.5' band='critical' cc='27' nd='3' fo='14' touches='5' />
+
+These two are demo code, not library code, and I would weigh them accordingly. A demo is something users copy from, so complexity there gets replicated.
+
+`run_client` has a fan-out of 32, the widest coupling of any function in my top five, with a cyclomatic complexity of 19 and nesting depth of 4. The excerpt shows why: connection setup, DTLS version pinning, certificate verification configuration, handshake, and then a platform split. A preprocessor block selects between a poll-based loop on non-Windows systems and a select-based path on Windows, so the function effectively contains two implementations. In C, conditional compilation like that adds structural complexity that the cyclomatic count does not fully capture. The practical fix is to move the I/O loop into two platform-specific functions behind a common signature, leaving `run_client` as setup and teardown.
+
+`handle_connection` has the higher cyclomatic complexity of the two at 27, with nesting depth 3 and fan-out of 14. From the excerpt it runs a handshake retry loop that sizes its wait to the DTLS retransmit timer, then a main read-and-echo loop that polls, checks an atomically loaded shutdown flag, and manages an idle deadline. Several exits jump to a single cleanup label. Splitting the handshake phase and the echo phase into separate functions is the obvious first cut, since the excerpt shows them as sequential loops with distinct exit conditions.
+
+Both demo functions have five touches in the last year, 77 days since last change, a bug-fix rate of 20%, and no bug-linked commits or reverts. Five total commits means a 20% rate is one commit, so I would not read anything into it beyond noting it. One distinct author in the last 90 days applies to both.
+
+## Where to start
+
+I would start with `ossl_ec_wNAF_mul`, because a cyclomatic complexity of 79 and nesting depth of seven is the largest structural liability in this set, and 79 days of quiet is the window to prepare before the next change arrives. Add characterization tests for each branch family first, then extract the secret-scalar dispatch and the precomputation setup. Next, extract shared validation from the Ed25519 sign and verify pair in crypto/ec/curve25519.c, keeping known-answer tests green at every step. Last, split the platform-specific I/O and the handshake phase out of the two DTLS demo functions, since those are the ones a reader is most likely to copy.
+
+None of the five has a historical defect signal in the data: no bug-linked commits, no reverts. That puts this firmly in maintainability-debt territory. The argument for acting is that complexity is cheapest to reduce while the code is quiet.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/openssl/openssl
+cd openssl
+git checkout 16ca9e0e370e2c6551ce807ed9e7974ee2d698c4
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
