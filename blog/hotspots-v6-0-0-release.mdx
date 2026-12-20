@@ -1,0 +1,41 @@
+---
+title: "hotspots v6.0.0: the default ranking changed, and a whole subcommand came out"
+category: "product-releases"
+description: "A major release built on two breaking changes: the default ranking flipped to a simpler, population-free formula, and hotspots train — the RandomForest/Ridge trainer, its pre-flight screener, and its eligibility hint — is gone."
+pubDate: 2026-12-19
+author: "Stephen Collins"
+tags: ["release-notes", "hotspots", "rust", "cli"]
+ogImage: "/og.png"
+summary: "v6.0.0 flips the default ranking signal to a fixed-constant 'exposure' formula and removes hotspots train entirely. Both changes were research-gated, not a feel call — full methodology and numbers are written up separately on hotspots-public-research."
+introContent: "Two breaking changes landed in the same release. Neither one was a rewrite I decided to do on a whim — each had a specific research result behind it that I wasn't willing to ship without."
+---
+
+I shipped [v6.0.0](https://github.com/Stephen-Collins-tech/hotspots/releases/tag/v6.0.0) of [hotspots](https://github.com/Stephen-Collins-tech/hotspots) today — the biggest version bump the CLI has had in a while, not because I added a lot, but because one long-standing feature came out entirely.
+
+## The default ranking changed
+
+`hotspots analyze`'s default ranking signal flipped from a within-repo percentile score to a fixed-constant formula: `t/(t+3) + 1/(1+d/90) + l/(l+200)`, where `t` is touch count, `d` is days since last change, and `l` is lines of code. It shipped a few weeks earlier as an additive `--rank exposure` flag, deliberately not the default yet — promoting it required one more validation pass I wasn't willing to skip. That pass has since completed; the formula generalizes to repos it never saw during development, and it's not worse than what it replaced. (Full methodology and numbers: [hotspots-public-research, F319/F320](https://github.com/Stephen-Collins-tech/hotspots-public-research/blob/main/docs/findings/F319-F320-exposure-score.md).)
+
+The formula is deliberately simple: no percentile, no per-repo statistic, nothing that changes when an unrelated file gets added to the snapshot. That's the actual payoff of the change — unlike the percentile score it replaced, it's directly comparable across repos and safe to gate CI on without a moving baseline.
+
+## `hotspots train` is gone
+
+The bigger change, and the one that actually warranted the major bump on its own: `hotspots train` — the subcommand that fit a per-repo RandomForest or Ridge model from a repo's own bug-fix history — no longer exists. Neither does the pre-training screener that picked a model class, the eligibility hint that nudged you toward running it, or the persisted `ranker.json` model format.
+
+This had been a live, validated feature for a long time. It came out because a round of follow-up research — testing several different ways a trained model could still be worth keeping — kept landing on the same conclusion: nothing trained beat ranking by plain file size enough to justify what it cost to run and maintain. That's a negative result I'm not going to recap in detail here; the full test-by-test writeup, including exactly what was tried and what it measured against, is on [hotspots-public-research, F305/F310/F311/F313](https://github.com/Stephen-Collins-tech/hotspots-public-research/blob/main/docs/findings/F305-F310-F311-F313-trained-ranker-removed.md).
+
+## What I kept, on purpose
+
+Removing `train` meant going through everything that depended on it and checking, piece by piece, what was actually coupled to the trained model versus just living nearby in the same file. The Gini-gated `--cold-start` ranking — a separate fallback for repos with too little history to rank any other way — never depended on a trained model; it's untouched. The `--explain` risk-breakdown output turned out to have the same property: the percentile phrases it prints never actually needed a trained ranker present, only the same structural metrics the ranker happened to also read. I'd been gating that output behind "is a ranker loaded" for no real reason — `--explain` now always runs when you ask for it.
+
+I also caught a stale comment while auditing every caller of the code being removed: the suppression gate (the check that flags whether the ranking is actually working on a given repo) was documented as running on a sorted snapshot, but the code was calling it before the sort happened. Unrelated to the `train` removal itself, but the kind of thing that only surfaces when you're forced to reread every line that touches a function you're about to delete.
+
+## Shipping it
+
+Both changes went out as separate, independently reviewed PRs before I cut the release, alongside two smaller fixes — a GitHub Action flag that was being passed to a command that never accepted it, and the gate-ordering bug above. `cargo fmt`, `clippy -D warnings`, and the full workspace test suite stayed green throughout; removing `train` alone deleted close to 2,500 lines, almost entirely from the trainer module's model-fitting code and its tests, and running `hotspots` against its own diff showed exactly what you'd want — dozens of now-dead functions disappearing, nothing new flagged as risky.
+
+```bash
+hotspots analyze . --rank exposure --top 10
+```
+
+is the formula that's now the default; you don't need the flag anymore to get it, but it still works if you want to ask for it explicitly. [v6.0.0](https://github.com/Stephen-Collins-tech/hotspots/releases/tag/v6.0.0) is live now across every channel — crates.io, npm, PyPI, the Homebrew tap, and the GitHub release itself.
