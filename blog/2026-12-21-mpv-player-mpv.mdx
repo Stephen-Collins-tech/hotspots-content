@@ -1,0 +1,114 @@
+---
+title: "mpv's command.c carries the highest activity risk — 5 functions to address first"
+titleSeo: "mpv code health: player/command.c dominates refactoring priority"
+description: "All five of mpv's highest activity-weighted risk functions live in player/command.c, led by mp_property_list_tracks and mp_option_run_callback, and all five were changed 4 days before this analysis."
+introContent: "Every one of mpv's top five hotspots sits in a single file, player/command.c, and all of them were last changed 4 days before I ran the analysis. The risk here is a module, not a single function."
+pubDate: 2026-12-21
+tags: ["oss", "c", "refactoring", "code-health"]
+draft: false
+repo: "mpv-player/mpv"
+commit: "af4a2cd74959d5f734f3d772dae7362c661cf740"
+language: "c"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-21T10:21:42Z"
+clone_depth: 1760
+topRisk: 3.26
+topFunction: "mp_property_list_tracks"
+topFile: "player/command.c"
+qaSection:
+  - question: "What makes the fan-out of 51 in mp_option_run_callback a problem in mpv?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is already a strong coupling signal. mp_option_run_callback in player/command.c calls 51, spanning logging, subtitles, scripts, input, clipboard, IPC, video output, audio, priority, screensaver, and volume. That breadth means a change in any of those subsystems can ripple into this function, and testing it in isolation requires faking a large part of the player. Combined with a cyclomatic complexity of 101, it has far more execution paths than any reviewer can hold in their head."
+  - question: "How do I reduce cyclomatic complexity and fan-out in C?"
+    answer: "The main technique is extract-method, applied along natural seams. As a rule of thumb, a cyclomatic complexity above 15 warrants splitting and above 30 warrants immediate attention. For mp_option_run_callback, the first step I would take today is moving the video-output reinitialization block into its own static function, and then grouping the remaining flag checks into small per-subsystem handlers. That alone should cut the complexity and the nesting depth substantially, and each handler becomes independently testable."
+  - question: "Is mpv actively maintained?"
+    answer: "The data points to active development. All five top hotspots are in the active tier, each with 81 touches in the last year and only 4 days since last change, and the file had 5 distinct authors in the last 90 days. Across the repository, 2,305 of 4,467 functions are in the active tier. Active development and structural debt are not mutually exclusive: the same file that is changing this often also holds the five highest-scoring functions, which is exactly why it deserves review attention."
+  - question: "How do I reproduce this analysis?"
+    answer: "Use the hotspots CLI from GitHub and check out the commit I analyzed, af4a2cd. Run `git checkout af4a2cd` and then `hotspots analyze . --force`. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed. Functions that are both hard to understand and in changing code score highest. A dormant function carries lower near-term regression risk than one that is touched often. This helps focus refactoring effort where it reduces the chance of bugs being introduced now, not just where code looks complicated in the abstract."
+---
+
+One file, player/command.c, holds all 5 of the top 5 hotspots in mpv. Each is in the active tier, with 81 touches in the last year and 4 days since last change. That makes this file a priority for review: the highest, mp_property_list_tracks, has an activity-weighted risk score of 3.26, with the other four between 3.20 and 3.25. mpv is a C media player, and this analysis covers 4,467 functions, 711 of them in the critical band. I would start with this file because almost any change to property or option handling passes through code that is both complex and in motion.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `mp_property_list_tracks` | player/command.c | 3.3 | 26 | 5 | 12 |
+| `mp_option_run_callback` | player/command.c | 3.3 | 101 | 7 | 51 |
+| `do_op_udata` | player/command.c | 3.2 | 24 | 4 | 14 |
+| `mp_property_commands` | player/command.c | 3.2 | 13 | 7 | 8 |
+| `mp_property_chapter` | player/command.c | 3.2 | 22 | 4 | 10 |
+
+I analyzed commit af4a2cd. The tier split below shows how much of the repository sits in actively changing code, which is the context for why a file holding all five top hotspots matters.
+
+<BandChart active='2305' quiet='2162' />
+
+The five hotspots are separated by only 0.06 points of activity-weighted risk (3.20 to 3.26), so their ranking tells me much less than the fact that they share a file. They also share identical file-level history: 81 touches in the last year, 4 days since last change, a bug-fix rate of 13.6%, one revert, 5 distinct authors in the last 90 days, and a review comment density of 6.67. Because those are file-level signals, they describe command.c as a whole and say nothing specific about any single function. The count of bug-linked commits is zero, so the history gives me no direct evidence of defects. I read this as a maintainability and review-load problem in a heavily edited file, not as proof that anything is broken.
+
+### `mp_property_list_tracks` — command.c
+
+<FunctionCard fn='mp_property_list_tracks' file='player/command.c' risk='3.26' band='critical' cc='26' nd='5' fo='12' touches='81' />
+
+I would start with `mp_property_list_tracks` because it has the highest activity-weighted risk in the repository (3.26) and the file was changed 4 days ago. From the code excerpt, it handles several distinct jobs in one body: a human-readable print path that loops over every stream type and every track, a key-action path that maps 'video', 'audio' and 'sub' strings to stream types, and a fallback path that builds an index map of visible tracks. The print path uses nested loops with spacing logic encoded in chained ternaries, plus a separate edition line for multi-edition demuxers. The cyclomatic complexity of 26 is moderate-to-high, and the nesting depth of 5 comes mainly from the loop-inside-loop-inside-conditional structure.
+
+The manual string building through repeated append calls is a second concern, because in C that pattern makes ownership easy to get wrong when new branches are added. My concrete recommendation is to extract the print path and the key-action path into separate static helpers, so the dispatch function reads as a short routing layer. The track-visibility filter, which appears in more than one path, should become a single iterator or predicate helper.
+
+### `mp_option_run_callback` — command.c
+
+<FunctionCard fn='mp_option_run_callback' file='player/command.c' risk='3.25' band='critical' cc='101' nd='7' fo='51' touches='81' />
+
+This is the structurally largest function in the set, and I would put it first for review effort even though it ranks second by score. Its cyclomatic complexity of 101 is in the extreme range, its fan-out of 51 means it directly calls 51 distinct functions, and its nesting depth reaches 7.
+
+<MetricBar label='Cyclomatic Complexity' value='101' threshold='30' max='110' />
+
+<MetricBar label='Fan-out' value='51' threshold='15' max='60' />
+
+The excerpt shows a long sequence of independent checks against a flags bitmask. Each flag triggers a different subsystem: terminal logging, subtitle decoder updates, builtin scripts, image parameters, input options, clipboard, IPC restart, video output reinitialization, audio output reload, process priority, screensaver, and volume. The video-output branch is the densest part. It tears down the video output, rebuilds the filter chain, reconnects pins, and queues a seek, and it nests conditions to do so.
+
+Because one function touches this many subsystems, a change to any option callback can ripple into unrelated areas, and every flag combination is a potential test case. A flag-dispatch design fits this shape well: one small handler per flag group (for example, a subtitle-update handler, a video-reinit handler, an audio handler), with the top-level function reduced to testing flags and calling handlers. Extracting just the video-reinit block would be a first step that removes the deepest nesting and a sizable share of the fan-out.
+
+### `do_op_udata` — command.c
+
+<FunctionCard fn='do_op_udata' file='player/command.c' risk='3.22' band='critical' cc='24' nd='4' fo='14' touches='81' />
+
+`do_op_udata` is an operation dispatcher for user-data properties: a switch over property actions (get type, get, print, set, key action) that operates on an mpv node. The key-action case carries most of the weight. It handles arrays, maps, sub-object path splitting, deletion with manual shifting of the keys and values arrays, and creation of missing sub-nodes.
+
+The manual array shifting and the interleaved allocation and free calls (freeing values and keys, then decrementing the count) are the kind of C-specific detail that cyclomatic complexity understates. A mistake in the index handling is a memory-safety problem, not just a logic error. With a cyclomatic complexity of 24 and a fan-out of 14, I would extract the key-action case into its own function, and within that pull the delete-by-key logic into a helper with direct unit tests covering a missing key, the first element, the last element, and a single-element map.
+
+### `mp_property_commands` — command.c
+
+<FunctionCard fn='mp_property_commands' file='player/command.c' risk='3.21' band='critical' cc='13' nd='7' fo='8' touches='81' />
+
+The interesting number here is nesting depth, not complexity. A cyclomatic complexity of 13 and a fan-out of 8 are unremarkable, but a nesting depth of 7 in a function this short is a strong signal. The excerpt shows why: it iterates over the command table, then over each command's arguments, then branches on whether the argument type is a choice or flags type, then checks for defaults, then iterates over choices. It builds a structured description of every command and argument for property consumers.
+
+This is a tabular-introspection function, and its depth comes from layered loops and conditionals, not from many independent behaviors. I would extract the per-argument block into a helper that fills in one argument's node, and the choices loop into another. That would take the nesting depth from 7 to roughly 3 without changing behavior, and it is a low-risk refactor to do first because the function is easy to compare before and after.
+
+### `mp_property_chapter` — command.c
+
+<FunctionCard fn='mp_property_chapter' file='player/command.c' risk='3.20' band='critical' cc='22' nd='4' fo='10' touches='81' />
+
+`mp_property_chapter` implements get, set, print, and relative switch for the current chapter. The excerpt shows the set and switch path doing most of the work: it computes a step, applies a threshold rule for relative backward seeks, clamps negative chapters, and then branches on whether the chapter is past the end. Past the end, it either seeks to the last frame (when keep-open is set), returns unavailable for a short file, or schedules the next playlist entry. Otherwise it queues a chapter seek and records the last-seek bookkeeping.
+
+These are several policy decisions (backward-seek threshold, end-of-file behavior, first-chapter edge case) sharing one block of control flow. With a cyclomatic complexity of 22 and a nesting depth of 4, it is the least severe of the five, but the edge cases are exactly where regressions hide. I would extract the target-chapter calculation into a pure function that takes the current chapter, step, and options and returns the new chapter, since that makes the threshold and clamping rules testable without a player context.
+
+## Where to start
+
+I would sequence the work in this order. First, split `mp_option_run_callback` by flag group, since its cyclomatic complexity of 101 and fan-out of 51 make it the largest blast radius in the file. Second, flatten `mp_property_commands`, the cheapest win because its nesting depth of 7 sits on a small amount of logic. Third, pull the key-action and delete logic out of `do_op_udata`. Fourth, extract pure target-calculation logic from `mp_property_chapter`. Fifth, separate the print and key-action paths in `mp_property_list_tracks`.
+
+For contrast, the quiet tier shows what dormant structural debt looks like elsewhere. Two quiet-tier functions, one in osdep/terminal-unix.c and one in demux/ebml.c, carry high complexity but few recent changes. Both carry blast-radius risk if someone eventually edits them, but neither is in the live-change path that command.c is, so I would put command.c first.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/mpv-player/mpv
+cd mpv
+git checkout af4a2cd74959d5f734f3d772dae7362c661cf740
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
