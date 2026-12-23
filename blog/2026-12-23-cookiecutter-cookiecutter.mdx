@@ -1,0 +1,118 @@
+---
+title: "Cookiecutter's prompt and generate layers carry the highest risk — 5 functions"
+titleSeo: "cookiecutter code health: prompt_for_config and generate_files lead refactoring priority"
+description: "Five critical-band functions across prompt.py, generate.py, zipfile.py and vcs.py lead cookiecutter's risk ranking, with prompt_for_config and clone sitting in code that changed 31 days ago."
+introContent: "Nine of cookiecutter's 95 functions land in the critical band, and the ones in prompt.py and vcs.py are sitting in code that changed a month ago. I walked through the top five to see where review time pays off first."
+pubDate: 2026-12-23
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "cookiecutter/cookiecutter"
+commit: "c88fbe921c97c58b65f1883ba90a0ab53cc91b34"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-23T09:47:32Z"
+clone_depth: 37
+topRisk: 1.49
+topFunction: "prompt_for_config"
+topFile: "cookiecutter/prompt.py"
+qaSection:
+  - question: "What makes the fan-out of generate_files a problem in cookiecutter?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is a strong signal of broad coupling. `generate_files` in `cookiecutter/generate.py` calls 29, so it touches template discovery, directory creation, hook execution, directory walking and file rendering in one body. That makes it hard to test in isolation and makes changes ripple in ways the call count understates, since Python resolves calls at runtime. The function also has nesting depth 5, so understanding it means tracking many callees and several levels of control flow together. It is quiet, with 1 touch in the last year and 32 days since the last change, so this is structural debt and blast-radius risk rather than live churn."
+  - question: "How do I reduce fan-out and cyclomatic complexity in python?"
+    answer: "Use extract-method: pull a coherent block into a named function so the parent calls one thing instead of many. As a rough guide, cyclomatic complexity above 15 warrants splitting and above 30 warrants immediate attention. A concrete first step in `generate_files` (cyclomatic complexity 19, fan-out 29) is to move the loop that sorts directories into copy-only and rendered lists into its own function, which removes a nested block and several callees from the parent in one change. In `prompt_for_config` (cyclomatic complexity 23), extracting a single-variable resolver used by both passes would reduce the duplicated branching."
+  - question: "Is cookiecutter actively maintained?"
+    answer: "The data shows recent activity concentrated in a few places. 31 of the 95 analyzed functions are in active files, and the two active functions in the top five, `prompt_for_config` and `clone`, each have 2 touches in the last year with the latest 31 days before the analyzed commit. The quiet top-five functions (`generate_files`, `unzip` and `apply_overwrites_to_context`) were last changed 32 days ago with 1 touch each. Active development and structural debt are not mutually exclusive, and this analysis shows both: files that are being worked on and critical-band functions that would benefit from refactoring."
+  - question: "How do I reproduce this analysis?"
+    answer: "Install the hotspots CLI from its GitHub repository, clone cookiecutter, and run `git checkout c88fbe9` to pin the same commit I analyzed. Then run `hotspots analyze . --force` from the repository root. The same command works on any local git repository without configuration."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that hasn't been touched in two years scores lower than a moderately complex one touched every week, because the dormant one has lower near-term regression risk. This focuses refactoring effort where it reduces the chance of introducing bugs now, not just where the code looks complicated in the abstract."
+---
+
+Of the 95 functions I analyzed in cookiecutter, 9 are critical, and 31 sit in files that are changing now. The top-ranked function, `prompt_for_config` in `cookiecutter/prompt.py`, has an activity-weighted risk score of 1.49 with cyclomatic complexity 23 and fan-out 14, and it is in active code: 2 touches in the last year, the latest 31 days ago. `clone` in `cookiecutter/vcs.py` is the other critical function in active code (score 1.31), while `generate_files`, `unzip` and `apply_overwrites_to_context` are quiet, so I read those as structural debt with a high blast radius when they are next touched.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `prompt_for_config` | cookiecutter/prompt.py | 1.5 | 23 | 4 | 14 |
+| `generate_files` | cookiecutter/generate.py | 1.5 | 19 | 5 | 29 |
+| `unzip` | cookiecutter/zipfile.py | 1.4 | 16 | 7 | 21 |
+| `apply_overwrites_to_context` | cookiecutter/generate.py | 1.4 | 16 | 4 | 10 |
+| `clone` | cookiecutter/vcs.py | 1.3 | 11 | 4 | 23 |
+
+## The shape of the risk
+
+Cookiecutter is a Python project-templating tool, and the hotspots here follow its pipeline: prompt for variables, resolve context, fetch the template, generate files. Two of the top five are in active code and three are quiet.
+
+<BandChart active='31' quiet='64' />
+
+The scores are tightly clustered, from 1.49 down to 1.31, so I would not read the order as a strict ranking. All five sit in the critical band, and I would treat them as a group with different reasons for attention. Two are live regression risks, and three are debt waiting for the next change.
+
+### `prompt_for_config` — prompt.py
+
+<FunctionCard fn='prompt_for_config' file='cookiecutter/prompt.py' risk='1.49' band='active' cc='23' nd='4' fo='14' touches='2' />
+
+I would start with `prompt_for_config` because it has the highest activity-weighted risk score in the repo (1.49) and it is in active code: 2 touches in the last year, the most recent 31 days ago. The file's history records 2 commits, and one of the two is tagged as a bug fix (a bug-fix rate of 50%). With so few commits that percentage is thin evidence, but it supports review priority. The pull request review comment density on this file is 4.7, the highest among the five.
+
+The source shows why the complexity is 23. The function makes a first pass over the context handling private keys, double-underscore keys, choice lists, booleans and plain variables, then a second pass for dictionary variables. Each pass has its own try/except that converts a template rendering error into `UndefinedVariableInTemplate`. The type dispatch happens inline, with `isinstance` checks for list, bool and dict, and the `no_input` flag branches inside several of those arms. The progress prefix counter (`count` and `size`) is also threaded through both passes, so the two loops are coupled through shared mutable state.
+
+My recommendation is to extract the per-type handling into small functions, for example one that resolves a single variable and returns the value, and have both passes call them. That removes the duplicated error translation and makes the `no_input` branches testable one at a time. Since the file is being changed now, doing this alongside the next prompt-related change costs less than doing it later.
+
+<MetricBar label='Cyclomatic Complexity' value='23' threshold='10' max='60' />
+
+**`generate_files` and `apply_overwrites_to_context` — generate.py**
+
+<FunctionCard fn='generate_files' file='cookiecutter/generate.py' risk='1.47' band='quiet' cc='19' nd='5' fo='29' touches='1' />
+
+`generate_files` has the highest fan-out in the top five at 29 distinct callees, plus a nesting depth of 5 and cyclomatic complexity 19. The file hasn't been changed in 32 days, with 1 touch in the last year, so I treat it as structural debt rather than live churn. The file's history records one bug-linked commit, though with one commit in the record that is context, not a verdict.
+
+From the excerpt, the function handles hooks, project directory creation and cleanup on failure, and then walks the template tree with `os.walk`, separating copy-only directories from rendered ones. Fan-out of 29 in Python deserves extra suspicion, since calls resolve at runtime and the real coupling is probably wider than the count. The failure-cleanup logic (`delete_project_on_failure`) interacts with the pre-generation hook and the directory creation, which is the part I would want covered by tests before anyone edits this.
+
+The cleanest first step is to pull the directory-classification loop (copy versus render) into its own function and leave `generate_files` as orchestration: set up the environment, run the hook, process the tree.
+
+<MetricBar label='Fan-out' value='29' threshold='15' max='40' />
+
+### `unzip` — zipfile.py
+
+<FunctionCard fn='unzip' file='cookiecutter/zipfile.py' risk='1.42' band='quiet' cc='16' nd='7' fo='21' touches='1' />
+
+`unzip` has the deepest nesting among the top five at 7, with cyclomatic complexity 16 and 21 callees. It is quiet: 1 touch in the last year, 32 days since last change, no bug-linked commits and the lowest review comment density of the five (1.5). Nothing in the history says this function is troublesome. It is a maintainability problem, and the nesting is the reason.
+
+The excerpt shows a download-or-local-file branch, a cache check with a delete prompt, a streaming download loop, then archive validation (empty archive, missing top-level directory), extraction, and a nested password-retry path for protected archives. That is several jobs in one function. A nesting depth of 7 sits at the edge of the range where I would call it a strong refactoring signal.
+
+My suggestion is to split it into three steps: obtain the archive (download or resolve local path), validate it, and extract it with password handling. The password retry is the deepest nest and the easiest to lift out.
+
+<MetricBar label='Nesting Depth' value='7' threshold='4' max='10' />
+
+### `clone` — vcs.py
+
+<FunctionCard fn='clone' file='cookiecutter/vcs.py' risk='1.31' band='active' cc='11' nd='4' fo='23' touches='2' />
+
+`clone` has the lowest complexity of the five (11) but the second-highest fan-out (23), and it is in active code: 2 touches in the last year, 31 days since the last change. One of its two commits is tagged as a bug fix (a bug-fix rate of 50%), and the file also has one bug-linked commit. Its review comment density is 4.4, close to `prompt_for_config`. That pattern of high coupling in changing code is why it makes the top five despite modest branching.
+
+The function identifies the repository type, checks the VCS is installed, computes a directory name that differs between git and Mercurial, optionally prompts before deleting an existing clone, runs the clone through `subprocess`, then handles a checkout with a Mercurial-specific argument guard. The error handling maps command output text to different exceptions. That string matching on output is the part I would be most careful with when changing anything here.
+
+The low-risk improvement is to extract the repo-directory naming (the git versus hg branches) and the error classification into helpers. That shrinks the function and gives the output-matching logic its own tests.
+
+## Neighbours worth knowing about
+
+The next entries by score are mostly in the same files: further quiet functions in `generate.py` and `main.py`, and several `prompt.py` functions that are critical or high band and active. The pattern I take from this is that `prompt.py` is a file where nearly everything is in changing code, so structural cleanup there compounds.
+
+## Where to start
+
+I would start with `prompt_for_config`, because it combines the top score, an active file, and the highest review comment density. Next is `clone`, which is also active and has a bug-linked commit on its file. Then I would plan the extraction work on `generate_files` and `apply_overwrites_to_context` for the next time `generate.py` is touched, and treat `unzip` as a nesting cleanup that can wait for a convenient moment. None of this says the code is defective. It marks where a future change is most likely to be expensive.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/cookiecutter/cookiecutter
+cd cookiecutter
+git checkout c88fbe921c97c58b65f1883ba90a0ab53cc91b34
+hotspots analyze . --force
+```
+
+To run the same analysis on your own codebase, run `hotspots analyze .` in any local git repo — no configuration required.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
