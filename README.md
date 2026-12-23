@@ -81,7 +81,7 @@ Every post must contain these four elements, but their order, framing, and surro
    git clone https://github.com/<owner>/<repo>
    cd <repo>
    git checkout <sha>
-   hotspots analyze . --mode snapshot --force
+   npx @stephencollinstech/hotspots@<hotspots_version> analyze . --force --explain
    ```
 4. **Footer** — editorial policy link, one line.
 
@@ -152,7 +152,7 @@ Use the frontmatter values to reproduce locally:
 git clone https://github.com/<owner>/<repo>
 cd <repo>
 git checkout <sha>
-hotspots analyze . --mode snapshot --force
+npx @stephencollinstech/hotspots@<hotspots_version> analyze . --force --explain
 ```
 
 Compare your local output to the linked `snapshot.json` and `index.html` on R2.
@@ -192,7 +192,7 @@ Repro:
 git clone https://github.com/<owner>/<repo>
 cd <repo>
 git checkout <sha>
-hotspots analyze . --mode snapshot --force
+npx @stephencollinstech/hotspots@<hotspots_version> analyze . --force --explain
 ```
 
 _See editorial policy in the repository README. Full report: <report_html>_
