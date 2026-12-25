@@ -1,0 +1,106 @@
+---
+title: "Scrapy's files pipeline carries the highest activity risk — 5 functions to address first"
+titleSeo: "scrapy code health: files pipeline leads the refactoring priority list"
+description: "All five of the highest activity-weighted risk functions in scrapy sit in scrapy/pipelines/files.py, a file touched 36 times in the last year and changed 5 days before the analyzed commit."
+introContent: "I ran scrapy's analysis and the top five hotspots all live in a single file: scrapy/pipelines/files.py. The risk is the module, not one function, and it was last changed 5 days before the analyzed commit."
+pubDate: 2026-12-25
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: false
+repo: "scrapy/scrapy"
+commit: "5a327c210739f002b1ab422f1d1a4b332df826a3"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-25T10:06:32Z"
+clone_depth: 830
+topRisk: 2.72
+topFunction: "_get_store"
+topFile: "scrapy/pipelines/files.py"
+qaSection:
+  - question: "What makes the fan-out of `_get_store` a problem in scrapy?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and `_get_store` calls 13 of them. A fan-out in the mid-teens is a signal that a function coordinates a lot of collaborators, which makes it harder to test in isolation and means a change in any callee can alter its behavior. In Python the effect is amplified because several of those calls are dynamic lookups and attribute access, so the true coupling is wider than the number suggests. Here that matters because the function sits on the path every storage backend goes through."
+  - question: "How do I reduce fan-out and branching in python code like `_get_store`?"
+    answer: "Use extract-method to give each distinct strategy its own function. In `_get_store`, the legacy-scheme configuration, the `from_crawler` construction and the plain constructor fallback are three separable pieces, and moving each into a small helper would cut the main function's calls roughly in half. A reasonable trigger is a fan-out above 10 or a complexity above 15, and `_get_store` is already past the first at 13. A concrete first step today: extract the loop that copies configuration values onto the storage class into its own function and test it on its own."
+  - question: "Is scrapy actively maintained?"
+    answer: "The data points to yes. All five top hotspots are in the active tier, and the file they share, scrapy/pipelines/files.py, was touched 36 times in the last year, last changed 5 days before the analyzed commit, with 5 distinct authors in the last 90 days. Across the repo, 1,179 of 2,417 functions are in the active tier. Active development and structural debt coexist here: the activity is exactly why these functions rank at the top. The quiet tier tells a different story. For example, `_make_request` in scrapy/core/downloader/handlers/_aiohttp.py has 11 touches in the last year and was last changed 39 days before the analyzed commit, which is a quieter profile than the files.py functions."
+  - question: "How do I reproduce this analysis?"
+    answer: "The hotspots CLI is on GitHub, and this analysis was run against commit 5a327c2. Run `git checkout 5a327c2`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repo, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that has not been touched in two years scores lower than a moderately complex one edited every week, because the dormant one has less near-term chance of a regression being introduced. This focuses refactoring effort where it reduces the chance of new bugs now, instead of wherever the code merely looks complicated in the abstract. It is a prioritization signal, not a verdict on code quality."
+---
+
+Every one of the top five hotspots in scrapy/scrapy sits in scrapy/pipelines/files.py, so the unit of review here is the module rather than any single function. The top entry, `_get_store`, has an activity-weighted risk score of 2.72 and is in the active tier. The file was last changed 5 days before the analyzed commit, after 36 touches in the last year. That recent activity is why I would review it now rather than leave it in the backlog. Scrapy has 2,417 functions in this analysis, 78 of them in the critical band. The highest-scoring functions I list outside this file score 1.41 and below, and they are quiet.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `_get_store` | scrapy/pipelines/files.py | 2.7 | 6 | 3 | 13 |
+| `media_downloaded` | scrapy/pipelines/files.py | 2.7 | 6 | 1 | 10 |
+| `file_path` | scrapy/pipelines/files.py | 2.6 | 4 | 2 | 8 |
+| `_persist_file` | scrapy/pipelines/files.py | 2.6 | 4 | 1 | 9 |
+| `_store_scheme_overrides` | scrapy/pipelines/files.py | 2.5 | 5 | 1 | 8 |
+
+The first thing I noticed is how flat the top of this ranking is. The five functions score between 2.54 and 2.72, and they all share the same file-level history: 36 touches in the last year, 5 days since last change, and 5 distinct authors in the last 90 days. When every function in a file inherits the same activity numbers, the differentiator is structure, and the structure here is modest per function. The concentration is the finding.
+
+<BandChart active='1179' quiet='1238' />
+
+Across the repo, 1,179 functions sit in the active tier and 1,238 in the quiet tier, so being in an active file is not unusual in itself. What stands out is that the five highest-scoring functions all share one file, and that file had 5 distinct authors in the last 90 days.
+
+### `_get_store` — files.py
+
+<FunctionCard fn='_get_store' file='scrapy/pipelines/files.py' risk='2.72' band='critical' cc='6' nd='3' fo='13' touches='36' />
+
+I would start with `_get_store` because it has the highest activity-weighted risk score in the repo (2.72), a fan-out of 13, and sits in a file that has been touched 36 times in the last year. From the source excerpt, it resolves a storage backend from a URI: it picks a scheme (with a special case for absolute filesystem paths, which the comment ties to Windows paths), loads a storage class from a settings-driven mapping, and then branches three ways: legacy schemes that get configuration copied onto the class as attributes, classes that expose a `from_crawler` constructor, and a plain constructor fallback.
+
+The cyclomatic complexity of 6 and nesting depth of 3 are not alarming. The fan-out of 13 is the number I would watch, because in Python the callees here are resolved dynamically (`load_object`, `getattr`, `hasattr`, `setattr`), so the real coupling is wider than the count suggests. A change to how legacy schemes are configured or how a storage class is constructed affects every backend that goes through this path. The file's bug-fix rate is 14% with no bug-linked commits and no reverts, so I read this as maintainability debt in fast-moving code, not as a defect signal.
+
+My recommendation: split the three construction strategies (legacy, `from_crawler`, plain) into separate small helpers, so each branch can be tested without exercising scheme resolution. The legacy-scheme branch in particular mutates class attributes, which is the part I would isolate first.
+
+### `media_downloaded` — files.py
+
+<FunctionCard fn='media_downloaded' file='scrapy/pipelines/files.py' risk='2.70' band='critical' cc='6' nd='1' fo='10' touches='36' />
+
+`media_downloaded` scores 2.70 and is also in the critical band. It is an async handler that validates the response status (accepting only 200 and 201), rejects empty bodies, logs and counts the outcome, computes the stored path, and awaits the file-saving step, with separate handling for expected file exceptions and unexpected ones. Nesting depth is 1, so the logic is flat, but cyclomatic complexity of 6 and fan-out of 10 come from the repeated pattern of building a log message, emitting it, and raising a typed exception.
+
+The cost here is test surface: each failure branch (bad status, empty content, file error, unknown error) is a distinct path with its own log format. My recommendation is to pull the two up-front validation checks into a small function that returns or raises, which would remove roughly a third of the paths from the main body and leave the try/except block as the only complex region.
+
+### `file_path` — files.py
+
+<FunctionCard fn='file_path' file='scrapy/pipelines/files.py' risk='2.57' band='high' cc='4' nd='2' fo='8' touches='36' />
+
+### `_persist_file` — files.py
+
+<FunctionCard fn='_persist_file' file='scrapy/pipelines/files.py' risk='2.57' band='high' cc='4' nd='1' fo='9' touches='36' />
+
+These two tie at 2.57 and are both in the high band, so I group them. `file_path` builds a storage path from a hash of the request URL plus a file extension, falling back from the parsed URL path to the raw URL and then to a guessed MIME type. That fallback chain is where its complexity of 4 and nesting depth of 2 come from, and it is also the function whose output defines where files land in storage, so a subtle change to extension handling changes stored paths for existing users. I would pin its behavior with a table of URL-to-path test cases before anyone edits it.
+
+`_persist_file` appears in the excerpt as the S3 store's upload method: it builds a keyword set for a put-object call, merges default and per-call headers, and chooses between an async client and a thread-offloaded synchronous client. Its fan-out of 9 reflects calls into header conversion, client acquisition and the upload itself. The branch between async and threaded upload doubles the paths worth testing, so I would extract the kwargs construction into its own function and test it without any client at all.
+
+### `_store_scheme_overrides` — files.py
+
+<FunctionCard fn='_store_scheme_overrides' file='scrapy/pipelines/files.py' risk='2.54' band='moderate' cc='5' nd='1' fo='8' touches='36' />
+
+`_store_scheme_overrides` is the lowest of the five at 2.54 and is in the moderate band, so it is the least urgent entry. It is active, which means it bears watching rather than demanding a refactor of its own. From the excerpt, it works out which storage schemes a pipeline subclass adds, replaces or removes relative to the built-ins, walking the class hierarchy to find the owner of the deprecated `STORE_SCHEMES` attribute. The deprecation handling (a wrapper type whose value is unwrapped) is a sign that this code exists to bridge an older configuration style to a newer one.
+
+That matters for how I would treat it: bridging code like this is usually temporary, and it has a direct relationship with `_get_store`, which consumes the same scheme mappings. I would not refactor it independently. I would review it together with `_get_store` and decide whether the legacy path can be given a removal date.
+
+## Where to start
+
+I would treat `scrapy/pipelines/files.py` as one review unit. The five functions share the same activity profile, so a refactor that touches several of them at once benefits from being planned together rather than as five tickets. My order would be: `_get_store` first (highest score and widest fan-out), then `media_downloaded` (most failure paths), then add characterization tests around `file_path` before anyone changes extension handling.
+
+One thing I am not claiming: the file's history shows no bug-linked commits, no reverts and a 14% bug-fix rate, and the individual complexity numbers are moderate. This is a case of reasonable code in a busy file, and the priority comes from how often and how widely it is being edited, not from evidence of defects.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/scrapy/scrapy
+cd scrapy
+git checkout 5a327c210739f002b1ab422f1d1a4b332df826a3
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
