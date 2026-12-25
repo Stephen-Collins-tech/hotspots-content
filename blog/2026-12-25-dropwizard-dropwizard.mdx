@@ -1,0 +1,120 @@
+---
+title: "Dropwizard's JUnit 5 extension support carries the highest activity risk"
+titleSeo: "dropwizard code health: DropwizardExtensionsSupport leads refactoring priorities"
+description: "All five top hotspots in dropwizard sit in one file, DropwizardExtensionsSupport.java, a JUnit 5 lifecycle module that changed 6 days before the analyzed commit."
+introContent: "Every one of the five highest-risk functions in dropwizard lives in a single test-support file. I would treat DropwizardExtensionsSupport.java as one module to review, not five separate cleanup tickets."
+pubDate: 2026-12-25
+tags: ["oss", "java", "refactoring", "code-health"]
+draft: true
+repo: "dropwizard/dropwizard"
+commit: "d26ab5cbbb346bf599977187ea2931e994ab1c0b"
+language: "java"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-25T10:04:57Z"
+clone_depth: 324
+topRisk: 2.13
+topFunction: "invokeBeforeEachWithEnclosingWalk"
+topFile: "dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java"
+qaSection:
+  - question: "What makes the fan-out of invokeBeforeEachWithEnclosingWalk a problem in dropwizard?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is a strong signal of broad coupling. invokeBeforeEachWithEnclosingWalk has a fan-out of 15, combined with a nesting depth of 5, so a reader has to track many collaborators inside deeply nested loops and catch blocks. That makes the function hard to test in isolation and means a change to any collaborator, such as the field-collection or per-class-lifecycle helpers, can ripple into it. In a JUnit extension, annotation-driven and framework-driven behavior adds coupling that the static count does not show."
+  - question: "How do I reduce nesting and duplication in java lifecycle code like this?"
+    answer: "Use extract-method on the repeated block. In DropwizardExtensionsSupport.java, the reverse-order rollback that appears in both invokeBeforeEachWithEnclosingWalk and invokeBeforeAll can become one helper that takes the successful pairs and the primary exception. As a rule of thumb, nesting depth of 4 or more deserves attention and CC above 15 warrants splitting. A concrete first step today is to move that rollback loop into a private method, which should drop the top function's nesting depth from 5 to about 3 and remove one duplicated copy of the exception-handling logic."
+  - question: "Is dropwizard actively maintained?"
+    answer: "The data points to yes for this module. All five top functions are in the active tier, each with 4 touches in the last year, and the most recent change was 6 days before the analyzed commit, with 2 distinct authors in the last 90 days. Across the repository, 1,122 of 5,548 functions are in the active tier. Active development and structural complexity coexist here: the same recent work that shows maintenance is also what raises the risk score for this file."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis uses the hotspots CLI from GitHub against commit d26ab5c of dropwizard/dropwizard. Run `git checkout d26ab5c`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions covered in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the code has changed. Functions that are both hard to understand and in changing code score highest. A very complex function that has not been touched in two years scores lower than a moderately complex one changed every week, because the dormant one has lower near-term regression risk. This helps focus refactoring effort where it reduces the chance of introducing bugs right now, and not simply where the code looks complicated in the abstract."
+---
+
+The five riskiest functions in dropwizard/dropwizard share one address: dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java. I read that as a module-level finding, not a function-level one. The top function, invokeBeforeEachWithEnclosingWalk, has an activity-weighted risk score of 2.13, sits in the critical band, and is in active code: 4 touches in the last year and 6 days since last change. That makes it a function I would not leave sitting in the backlog. The repository has 5,548 functions in total, 34 of them critical, and three of the top five functions in this one file are critical.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `invokeBeforeEachWithEnclosingWalk` | dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java | 2.1 | 7 | 5 | 15 |
+| `collectFields` | dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java | 2.0 | 7 | 3 | 12 |
+| `invokeBeforeAll` | dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java | 2.0 | 5 | 4 | 12 |
+| `beforeAll` | dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java | 1.9 | 5 | 3 | 13 |
+| `invokeAfter` | dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java | 1.9 | 4 | 2 | 7 |
+
+<BandChart active='1122' quiet='4426' />
+
+Most of dropwizard is quiet: 4,426 of 5,548 functions sit in files that are not being changed often. The five functions below are on the active side of that split, and they all share a single file. That concentration is the story. Each function has a modest CC taken alone (4 to 7), but they are tightly interdependent, they all carry the same recent-change signal, and a change to one is likely to need a read of the others.
+
+The shared history is worth stating once. All five functions come from a file with 4 total commits, a bug-fix rate of 75%, zero reverts, zero bug-linked commits, 2 distinct authors in the last 90 days, and a review-comment density of 1.0. A 75% bug-fix rate across 4 commits is a small sample, and I would not read it as evidence that any particular function is defective. It does tell me the recent work in this file has mostly been corrective, which is consistent with lifecycle ordering being a hard thing to get right. I treat it as supporting context for prioritizing review.
+
+### `invokeBeforeEachWithEnclosingWalk` — DropwizardExtensionsSupport.java
+
+<FunctionCard fn='invokeBeforeEachWithEnclosingWalk' file='dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java' risk='2.13' band='critical' cc='7' nd='5' fo='15' touches='4' />
+
+I would start here because it has the highest activity-weighted risk score in the repository's top list (2.13), a nesting depth of 5, and a fan-out of 15, in code last changed 6 days before the analyzed commit.
+
+<MetricBar label='Fan-out' value='15' threshold='10' max='20' />
+
+From the code, the function walks every enclosing test instance, skips instances whose class is declared with PER_CLASS lifecycle, collects the extension fields for each remaining instance, and calls before() on each. The nesting comes from a loop over instances, a loop over fields, a try block, and then a reverse rollback loop with its own try and catch inside the outer catch. Rollback logic that runs while handling a failure is the hardest kind of path to test, because you need a setup failure partway through a list, plus a second failure during the rollback itself, to exercise it.
+
+The function also duplicates the rollback-and-rethrow sequence that invokeBeforeAll contains almost line for line. Two copies of exception-aggregation logic can drift apart when only one is edited, and this file has been edited recently.
+
+My recommendation: extract the rollback block into a single helper that takes the list of successful pairs and the primary exception, and have both this function and invokeBeforeAll call it. That removes the deepest nesting level here, cuts the nesting depth from 5 to roughly 3, and leaves one place to get the suppressed-exception semantics right.
+
+### `collectFields` — DropwizardExtensionsSupport.java
+
+<FunctionCard fn='collectFields' file='dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java' risk='2.05' band='critical' cc='7' nd='3' fo='12' touches='4' />
+
+This function has an activity-weighted risk score of 2.05, CC of 7, nesting depth of 3, and fan-out of 12. It builds the list of extension fields for a test class: it walks the superclass chain up to Object, reverses it so parent fields come first, filters declared fields by static versus instance and by whether the field type is a DropwizardExtension, then sorts by an order annotation.
+
+That is four distinct jobs in one method: class-chain traversal, field filtering, ordering, and the static-versus-instance switch controlled by a boolean flag. The boolean parameter is a mild smell on its own, since collectStaticFields and collectInstanceFields exist only to give that flag a name.
+
+My recommendation is to split traversal from filtering: one small method that returns the ordered class chain, and one that filters and sorts the fields for a given chain and predicate. Each piece then gets a direct unit test, and the ordering behavior the comments describe (parents before subclasses, stable sort by order) can be asserted separately from the reflection plumbing.
+
+### `invokeBeforeAll` — DropwizardExtensionsSupport.java
+
+<FunctionCard fn='invokeBeforeAll' file='dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java' risk='2.03' band='critical' cc='5' nd='4' fo='12' touches='4' />
+
+With an activity-weighted risk score of 2.03, CC of 5, nesting depth of 4, and fan-out of 12, this is the sibling of the first function. It fires before() on a caller-supplied list of fields against a single instance (or null for static fields), records each success, and on failure rolls back the successes in reverse order while attaching rollback failures as suppressed exceptions.
+
+The logic is simpler than its sibling because there is no instance loop, but the rollback block is the same shape, which is why I recommend the shared helper above. Doing that once would lower this function's nesting depth as well.
+
+The naming matters for maintainability: the comments in the file say the beforeAll callback decides whether to walk enclosing instances and that callers are responsible for not firing the same pair twice. That is a caller-side contract that nothing in the signature enforces. I would add a test that passes duplicate pairs and documents the expected behavior, so the contract is visible in the test suite and not only in a comment.
+
+### `beforeAll` — DropwizardExtensionsSupport.java
+
+<FunctionCard fn='beforeAll' file='dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java' risk='1.92' band='high' cc='5' nd='3' fo='13' touches='4' />
+
+This is the JUnit callback entry point, in the high band with an activity-weighted risk score of 1.92, CC of 5, nesting depth of 3, and fan-out of 13. It starts the static fields, registers the list of successes on the extension context before doing any work so afterAll can still clean up if setup throws, and then, for PER_CLASS test classes, also fires non-static fields on the current instance and on any enclosing instance whose own class is not declared PER_CLASS.
+
+The interesting risk is the comment-heavy conditional in the second half. The comment describes a case where JUnit promotes an enclosing PER_METHOD instance to PER_CLASS semantics for a nested PER_CLASS class. That is a lifecycle rule a reader has to hold in their head, and the code expresses it as a compound condition inside a loop. A high fan-out of 13 also understates the real coupling here, because the JUnit lifecycle, extension context storage, and annotation-driven behavior all add dependencies that static analysis does not count.
+
+My recommendation: pull the instance-selection condition into a named predicate, something like a check for whether an instance's fields should fire in this scope, so the lifecycle rule has a name and a single place to test. Then write the nested-class combinations as explicit test cases: PER_CLASS inside PER_METHOD, PER_METHOD inside PER_CLASS, and PER_CLASS inside PER_CLASS.
+
+### `invokeAfter` — DropwizardExtensionsSupport.java
+
+<FunctionCard fn='invokeAfter' file='dropwizard-testing/src/main/java/io/dropwizard/testing/junit5/DropwizardExtensionsSupport.java' risk='1.88' band='high' cc='4' nd='2' fo='7' touches='4' />
+
+This is the lowest-complexity function of the five (CC 4, nesting depth 2, fan-out 7) with an activity-weighted risk score of 1.88, in the high band. It runs after() on every pair in the list, aggregates failures through suppressed exceptions, and rethrows at the end. It is shared by both afterAll and afterEach, which is why it ranks: it sits at the end of two lifecycle paths, so a mistake here affects teardown everywhere.
+
+I would not refactor its structure. The code is short and the aggregation pattern is straightforward. What I would do is make sure there is a test where multiple after() calls fail and the first failure carries the others as suppressed exceptions, because that is the behavior callers depend on and it is the part that is easiest to break while editing the neighboring functions.
+
+For context, the one function outside this file that appears in my context list, truncateIfNeeded in TruncatingThrowableHandlingConverter.java, is in the high band but quiet: 1 touch in the last year and 43 days since last change. That is structural debt that can wait, which sharpens the contrast with the active cluster above.
+
+## Where to start
+
+I would review DropwizardExtensionsSupport.java as a single unit. First, extract the duplicated rollback block shared by invokeBeforeEachWithEnclosingWalk and invokeBeforeAll into one helper, which reduces nesting in both. Second, add tests for the nested-lifecycle combinations that beforeAll and invokeBeforeEachWithEnclosingWalk both handle, since those are the cases the file's own comments flag as subtle. Third, split collectFields so traversal and filtering can be tested separately. Because the file changed 6 days before the analyzed commit and has two authors in the last 90 days, doing this now costs less than doing it after the next round of lifecycle fixes lands on top.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/dropwizard/dropwizard
+cd dropwizard
+git checkout d26ab5cbbb346bf599977187ea2931e994ab1c0b
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
