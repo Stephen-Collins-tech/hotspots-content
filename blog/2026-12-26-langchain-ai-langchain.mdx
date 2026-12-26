@@ -1,0 +1,140 @@
+---
+title: "LangChain's chat-model adapters carry the highest activity risk: 5 functions"
+titleSeo: "langchain code health: chat model adapters lead the refactoring priority list"
+description: "Five message-conversion and request-building functions in the Anthropic and OpenAI partner packages dominate langchain's activity-weighted risk ranking, three of them in a single file, base.py."
+introContent: "Three of langchain's five riskiest functions sit in one file, the OpenAI partner's base.py, and all five are in code that changed within the last week. I looked at what that concentration means for anyone touching the provider adapters."
+pubDate: 2026-12-26
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "langchain-ai/langchain"
+commit: "3d5bfa35f957a80a9f43c97ed9b63d7889b71380"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-26T09:39:55Z"
+clone_depth: 2462
+topRisk: 3.65
+topFunction: "_format_messages"
+topFile: "libs/partners/anthropic/langchain_anthropic/chat_models.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of `_format_messages` a problem in langchain?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and `_format_messages` in the Anthropic partner package has a value of 113, where anything above 30 is already high. Each path is a place a bug can hide and a case that needs a test, so a function with 113 paths is effectively impossible to cover exhaustively. It also combines that complexity with a nesting depth of 8 and calls 46 distinct functions, so a change to one branch can ripple into others. Because it was touched 73 times in the last year and last changed 4 days before the analyzed commit, that cost is being paid continuously."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The main techniques are extract-method and decompose-conditional: pull each branch of a large if/elif chain into a small named function, and replace type-check chains with a dispatch table keyed on block or message type. As a rule of thumb, I would split any function above 15 paths and treat anything above 30 as urgent. A concrete first step for `_format_messages` is to move the system-message handling (leading system content, mid-conversation messages, and the hoisting-with-warning case) into its own function, which removes a self-contained group of branches in one move. Repeating that for content-block conversion should bring the outer function well under half its current complexity."
+  - question: "Is langchain actively maintained?"
+    answer: "Yes, on the evidence in this data. All five top hotspots are in the active tier, and the two partner files that contain them were touched 73 and 78 times in the last year, with the most recent changes 4 and 6 days before the analyzed commit. Both files show 10 distinct authors in the last 90 days. Active development and high structural debt are not mutually exclusive: the same activity that shows the project is alive is what raises the risk score for these large conversion functions."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis was run with the hotspots CLI against langchain-ai/langchain at commit 3d5bfa3. Run `git checkout 3d5bfa3`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that has not been touched in two years scores much lower than one with a complexity of 20 that is touched every week, because the complex-but-dormant function has lower near-term regression risk. This helps teams focus refactoring effort where it reduces the chance of introducing bugs right now, not just where the code looks complicated in the abstract. It is a prioritization signal, not a judgment of code quality."
+---
+
+Three of the top five hotspots in langchain-ai/langchain live in one file, libs/partners/openai/langchain_openai/chat_models/base.py, and the other two are in the Anthropic partner's chat_models.py, so the risk sits in two provider adapter modules rather than spreading across the repo. The top function, `_format_messages`, has an activity-weighted risk score of 3.65 and a cyclomatic complexity of 113. It has been touched 73 times in the last year, most recently 4 days ago, which makes it a live regression risk rather than a backlog item. This analysis covers 6,501 functions, 549 of them in the critical band, and I would start with the five functions below because each is structurally heavy and sits in code that is changing now.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `_format_messages` | libs/partners/anthropic/langchain_anthropic/chat_models.py | 3.7 | 113 | 8 | 46 |
+| `_construct_responses_api_input` | libs/partners/openai/langchain_openai/chat_models/base.py | 3.4 | 55 | 9 | 25 |
+| `_get_request_payload` | libs/partners/anthropic/langchain_anthropic/chat_models.py | 3.4 | 78 | 6 | 43 |
+| `get_num_tokens_from_messages` | libs/partners/openai/langchain_openai/chat_models/base.py | 3.4 | 24 | 7 | 16 |
+| `_convert_responses_chunk_to_generation_chunk` | libs/partners/openai/langchain_openai/chat_models/base.py | 3.4 | 94 | 4 | 37 |
+
+<BandChart active='3406' quiet='3095' />
+
+The tier split shapes how I read the rest of this post. Roughly half the repo's functions are in active files, and all five of my top hotspots are in that half. None of them is dormant debt. Each was last changed within a week of the analyzed commit.
+
+The context-only list shows the contrast. The two Mistral conversion helpers in `_compat.py` (173 days since last change, 3 touches in the last year) are also in the critical band, but they are quiet. They are structural debt with a large blast radius the next time someone touches them. They are not where I would spend this sprint.
+
+One caveat applies to every function below. The file-level history shows bug-fix rates of 58% for the Anthropic file and 63% for the OpenAI file, with zero bug-linked commits and zero reverts recorded for either. A bug-fix rate that high on a file with this much change suggests a lot of corrective work lands here. It does not prove any individual function is defective.
+
+## The OpenAI base.py cluster
+
+Three hotspots share libs/partners/openai/langchain_openai/chat_models/base.py. The file has been touched 78 times in the last year, was last changed 6 days before the analyzed commit, and has 10 distinct authors in the last 90 days. That is a busy file with many hands in it, which is exactly the condition under which a single large function becomes hard to change safely.
+
+### `_construct_responses_api_input` — base.py
+
+<FunctionCard fn='_construct_responses_api_input' file='libs/partners/openai/langchain_openai/chat_models/base.py' risk='3.44' band='critical' cc='55' nd='9' fo='25' touches='78' />
+
+<MetricBar label='Max Nesting Depth' value='9' threshold='4' max='10' />
+
+This function serializes a conversation history into the OpenAI Responses API input format. The source excerpt shows a loop over messages with branches for AI messages versus everything else, a tool-role branch that picks between computer-call output, custom-tool output, and plain function-call output, and an assistant-role branch that walks content blocks and aggregates text, output text, and refusal blocks. It also carries conditional handling driven by the `store` flag, per its docstring (dropping message IDs and reasoning blocks when server-side storage is off).
+
+The standout number is nesting depth 9, well past the point where I treat depth as a strong refactoring signal. A cyclomatic complexity of 55 with a fan-out of 25 tells me this function both branches heavily and reaches into many helpers. In Python, where those helpers are resolved at runtime, I would assume the real coupling is wider than 25.
+
+My recommendation: split by role. The tool, assistant, and fallback branches each deserve their own function with a narrow signature, and the `store`-dependent ID and reasoning handling should be extracted as a separate filter step. That would cut the nesting depth immediately, because the deepest levels sit inside the assistant content-block loop.
+
+### `_convert_responses_chunk_to_generation_chunk` — base.py
+
+<FunctionCard fn='_convert_responses_chunk_to_generation_chunk' file='libs/partners/openai/langchain_openai/chat_models/base.py' risk='3.41' band='critical' cc='94' nd='4' fo='37' touches='78' />
+
+<MetricBar label='Cyclomatic Complexity' value='94' threshold='30' max='120' />
+
+This is the streaming converter for the Responses API. The signature alone is a warning sign: twelve parameters, including three separate running indexes (`current_index`, `current_output_index`, `current_sub_index`) and several dictionaries keyed by item ID for function-call arguments, function-call indices, and custom tool calls. The excerpt also shows nested helper functions (`_advance`, `_function_call_index`, and a custom-tool-call state helper) that mutate outer state through `nonlocal`.
+
+Cyclomatic complexity 94 with a nesting depth of only 4 describes a wide, flat function: a long dispatch over chunk event types rather than deep branching. Fan-out of 37 fits that shape. The risk differs from the nested functions above. Any streaming event type that needs a new branch gets added here, so every new Responses API feature touches this function, and the shared mutable index state means a change to one branch can quietly shift the content-block indexes seen by another.
+
+My recommendation: replace the pile of positional state arguments with a single streaming-state object, then dispatch on event type to small handlers that each return a delta. The comment in the excerpt about `output_index` drifting between 'added' and 'done' events is exactly the kind of invariant that belongs in one tested place rather than inside a 94-path function.
+
+### `get_num_tokens_from_messages` — base.py
+
+<FunctionCard fn='get_num_tokens_from_messages' file='libs/partners/openai/langchain_openai/chat_models/base.py' risk='3.43' band='critical' cc='24' nd='7' fo='16' touches='78' />
+
+This is the outlier in the cluster on complexity: a cyclomatic complexity of 24 is moderate-to-high, not extreme, but nesting depth 7 puts it in the same readability trouble as its neighbors. The excerpt shows a model-name prefix check that sets per-message token constants, followed by a loop over message dictionaries, then over keys, then over list values, with branches for text, image URLs (low-detail flat cost, otherwise fetched-size computation), and function-call arguments. Several comments note that the tool and function token counts are approximations.
+
+I would treat this one as the cheapest win in the post. The nesting comes from the three-level loop (messages, keys, values) with type branches at the bottom, and each value-type branch can become a small helper, one for image tokens and one for text tokens. That should bring the depth down to about 3 without changing behavior. The model-prefix table at the top is also a natural candidate for a lookup structure, since new model families (the excerpt already lists gpt-5, gpt-6, and the o-series) keep getting added to a tuple of prefixes.
+
+## The Anthropic chat_models.py pair
+
+The two hotspots in libs/partners/anthropic/langchain_anthropic/chat_models.py. That file has 73 touches in the last year, was last changed 4 days before the analyzed commit, has 10 distinct authors in the last 90 days, and has a pull-request review comment density of 30, the only non-zero value among the files I looked at.
+
+### `_format_messages` — chat_models.py
+
+<FunctionCard fn='_format_messages' file='libs/partners/anthropic/langchain_anthropic/chat_models.py' risk='3.65' band='critical' cc='113' nd='8' fo='46' touches='73' />
+
+<MetricBar label='Cyclomatic Complexity' value='113' threshold='30' max='120' />
+
+<MetricBar label='Fan-out' value='46' threshold='15' max='50' />
+
+This is the highest-ranked function in the analysis, and the numbers explain why. A cyclomatic complexity of 113 means 113 independent paths, each a potential bug surface and a required test case. A nesting depth of 8 is at the level I treat as a strong refactoring signal. A fan-out of 46 means it calls 46 distinct functions.
+
+From the excerpt, it converts LangChain messages into Anthropic's API shape. It handles system messages in three different ways (leading system content, mid-conversation system messages kept in place when a flag allows it, and hoisting a later system message into the system field with a warning), raises on multiple non-consecutive system messages, and then walks content blocks with a long chain of type checks. These include skipping reasoning and function-call blocks that did not originate from Anthropic, dropping refusal blocks, and converting image URLs to image sources.
+
+What concerns me is the combination: it is the most complex function in the dataset and also one of the most frequently and recently changed, with 73 touches in the last year and a last change 4 days ago. That is a live regression risk. The pull-request review comment density of 30 on this file suggests reviewers are spending real attention here, which I read as a sign the review cost is already high.
+
+My recommendation: separate the three concerns. System-message resolution (the first branch of the loop) should be one function that returns the system payload and any pending system messages. Block-level conversion should be a per-block-type dispatch, with each block type its own small function. The turn assembly stays in the outer loop. The system-message logic is the right first extraction because it has its own flag, its own error condition, and its own warning, so it can be tested without constructing content blocks.
+
+### `_get_request_payload` — chat_models.py
+
+<FunctionCard fn='_get_request_payload' file='libs/partners/anthropic/langchain_anthropic/chat_models.py' risk='3.43' band='critical' cc='78' nd='6' fo='43' touches='73' />
+
+This method builds the request payload and sits directly upstream of `_format_messages`: it calls it, then post-processes the result. The excerpt shows v1-content translation for AI messages, an empty-system-list cleanup, and a cache-control block that behaves differently depending on whether the transport is the direct Anthropic API or a subclass routing through something else. It also warns and drops the cache-control setting when no eligible block exists, before assembling the final payload dictionary.
+
+A cyclomatic complexity of 78 and a fan-out of 43 are both well past what I would want in a payload builder. Because it is a method on a class with subclasses, the transport-dependent cache-control branch is the kind of behavior that is easy to break from a subclass without any test in this file noticing. The fan-out of 43 likely understates coupling, since the dynamic attributes read from `self` (model, max tokens, profile, LLM type) are resolved at runtime.
+
+My recommendation: extract the cache-control logic into its own function with its own tests, since it has a distinct decision (direct versus routed transport) and a distinct failure mode (the dropped-breakpoint warning). Then extract the v1-content translation loop. Those two extractions should remove a large share of the 78 paths while leaving the payload assembly readable.
+
+## Where to start
+
+I would start with `_format_messages`: it has the highest activity-weighted risk score (3.65), the highest cyclomatic complexity (113), a fan-out of 46, and it changed 4 days before the analyzed commit. Extract system-message handling first, because it is self-contained.
+
+If I wanted a quick, low-risk win in the same pass, I would take `get_num_tokens_from_messages`, where a few small helpers could cut nesting depth from 7 to roughly 3.
+
+For the OpenAI file, the larger payoff is in `_convert_responses_chunk_to_generation_chunk`, but it needs a design decision (a state object plus per-event handlers) rather than a mechanical extraction, so I would schedule it separately.
+
+Across all five, the shared pattern is provider-format conversion code that grows a branch every time a provider adds a content type. I would put a test per branch ahead of any restructuring, because with this much change and this many distinct recent authors, the tests are what make the refactor safe.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/langchain-ai/langchain
+cd langchain
+git checkout 3d5bfa35f957a80a9f43c97ed9b63d7889b71380
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
