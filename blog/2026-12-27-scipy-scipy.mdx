@@ -1,0 +1,114 @@
+---
+title: "SciPy's spatial distance module carries the highest activity risk — 4 functions"
+titleSeo: "scipy code health: _distance.py dominates refactoring priority"
+description: "Four of the five highest activity-weighted risk functions in scipy sit in scipy/spatial/distance/_distance.py, a file touched 57 times in the last year and changed on the day of analysis."
+introContent: "One file, scipy/spatial/distance/_distance.py, holds four of scipy's five top hotspots, and it was modified on the day I ran the analysis. If you touch pairwise distance code, that module deserves a review plan, not a function-by-function triage."
+pubDate: 2026-12-27
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: false
+repo: "scipy/scipy"
+commit: "61dec899f814aade24d45342c28b4b50d8f57b5e"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-27T10:11:34Z"
+clone_depth: 2412
+topRisk: 3.35
+topFunction: "cdist"
+topFile: "scipy/spatial/distance/_distance.py"
+qaSection:
+  - question: "What makes the fan-out of squareform a problem in scipy?"
+    answer: "Fan-out is the count of distinct functions a function calls directly; values of 15 or more are a strong coupling signal. `squareform` calls 18 distinct functions, the highest of the four distance-module hotspots, so a change to any one of its collaborators can alter its behavior. In Python the effective coupling is larger still, because arguments are resolved at runtime and the function accepts different input shapes and modes. High fan-out also makes isolated unit tests harder, since each collaborator either has to be real or stubbed."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "Use extract-method and decompose-conditional: pull each branch cluster into a named helper and leave the original function as a router. As a rule of thumb, a cyclomatic complexity above 15 warrants splitting and above 30 warrants immediate attention. A concrete first step in scipy is `squareform`, whose cyclomatic complexity of 15 covers two conversion directions; splitting each direction into its own private function should roughly halve the branch count in each. For `is_valid_dm`, separating the pure check from the raise-or-warn reporting would cut its 17 paths similarly."
+  - question: "Is scipy actively maintained?"
+    answer: "The data says yes. All five top hotspots are in the active tier, and four of them have 57 touches in the last year with zero days since last change, while `lfilter` has 51 touches and was changed 3 days before analysis. The `_distance.py` file had 11 distinct authors in the last 90 days, which shows broad participation. Active development and structural complexity coexist here. The quiet tier tells a different story: `minimize` in the cobyqa subproject has 1 touch in the last year and was last changed 41 days before analysis."
+  - question: "How do I reproduce this analysis?"
+    answer: "Clone scipy, run `git checkout 61dec89`, then run `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. The tool is the hotspots CLI on GitHub. On your own repository, running `hotspots` with no configuration ranks its files, rather than the functions covered in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that has sat untouched for two years scores lower than a moderately complex one touched every week, because its near-term regression risk is smaller. This focuses refactoring effort where it reduces the chance of introducing bugs now, which is why `cdist` at 3.35 outranks the far more complex but quiet `minimize` in the cobyqa subproject at 1.72."
+---
+
+Four of scipy's five top hotspots live in one file, `scipy/spatial/distance/_distance.py`, and all four are in the active tier with 57 touches in the last year and were last changed 0 days before analysis. That makes the file a live regression surface rather than a backlog item: `cdist` leads the ranking with an activity-weighted risk score of 3.35, and `squareform`, `_np_pdist` and `is_valid_dm` follow at 3.34, 3.34 and 3.26. Across scipy's 18,917 analyzed functions, 2,362 land in the critical band. I would start with this file because it pairs moderate-to-high structural complexity with very heavy recent change activity.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `cdist` | scipy/spatial/distance/_distance.py | 3.3 | 10 | 3 | 14 |
+| `squareform` | scipy/spatial/distance/_distance.py | 3.3 | 15 | 2 | 18 |
+| `_np_pdist` | scipy/spatial/distance/_distance.py | 3.3 | 10 | 3 | 13 |
+| `lfilter` | scipy/signal/_signaltools.py | 3.3 | 24 | 5 | 22 |
+| `is_valid_dm` | scipy/spatial/distance/_distance.py | 3.3 | 17 | 3 | 10 |
+
+## Codemod / Tooling Files in Results
+
+Several context-only entries come from `subprojects/cobyqa/`, which is a bundled subproject (the COBYQA optimization solver) rather than scipy's own source tree, and `scipy/linalg/src/lapack/lapack_other.cpp` is a C++ LAPACK wrapper. They scored high on structural complexity but are quiet-tier and not part of the Top 5. To exclude the bundled solver from future runs, add `{ "exclude": ["subprojects/cobyqa/"] }` to `.hotspotsrc.json`.
+
+<BandChart active='15113' quiet='3804' />
+
+Most of scipy's functions (15,113 of 18,917) sit in the active tier, so being active is the norm here. What separates the top five is that they are also structurally dense and in files that changed very recently. Four of them share one file and one set of file-level history, which is the main thing I want to point out before going function by function.
+
+That shared history is worth stating once. The file has 66 commits in total, a bug-fix rate of 27%, one revert, and 11 distinct authors in the last 90 days. The count of commits explicitly linked to bugs is zero, and pull request review comment density is zero. I read this as moderate historical churn with broad ownership, not as evidence that any particular function is defective. Eleven authors in 90 days does mean a lot of hands in one module, which raises the cost of any inconsistent change.
+
+### `cdist` — _distance.py
+
+<FunctionCard fn='cdist' file='scipy/spatial/distance/_distance.py' risk='3.35' band='critical' cc='10' nd='3' fo='14' touches='57' />
+
+`cdist` computes the distance between every pair of points drawn from two collections, with a metric chosen by name or by callable. Its cyclomatic complexity of 10 is moderate and its nesting depth of 3 is manageable. The fan-out of 14 is the number I would focus on: the function coordinates input validation, metric lookup and dispatch, so many collaborators sit behind one public entry point. The documented signature accepts a string or a callable metric plus arbitrary keyword arguments, and in Python that combination makes the real coupling larger than 14 because behavior depends on what the caller passes at runtime.
+
+It was last changed 0 days before analysis and has 57 touches in the last year, which puts it in live-regression territory. My recommendation: pin down the dispatch contract with a table-driven test that exercises every documented string metric plus a callable metric through the same entry point, then consider moving metric resolution into one helper so `cdist` and its sibling functions share it.
+
+### `squareform` — _distance.py
+
+<FunctionCard fn='squareform' file='scipy/spatial/distance/_distance.py' risk='3.34' band='critical' cc='15' nd='2' fo='18' touches='57' />
+
+`squareform` converts between condensed vector form and full square matrix form, and its documented parameters include a force mode and an option to skip symmetry and zero-diagonal checks. A cyclomatic complexity of 15 with shallow nesting of 2 suggests a flat run of branches, one per mode and input shape, rather than deep logic. The fan-out of 18 is the highest of the four functions in this file.
+
+The two-directional behavior (vector to matrix and matrix to vector) plus the force and checks options multiply the cases that need coverage. I would split the two directions into separate private helpers and leave `squareform` as a thin router. That would cut the branch count roughly in half per function and make each direction testable without reasoning about the other.
+
+### `_np_pdist` — _distance.py
+
+<FunctionCard fn='_np_pdist' file='scipy/spatial/distance/_distance.py' risk='3.34' band='critical' cc='10' nd='3' fo='13' touches='57' />
+
+This is the NumPy-backed pairwise distance path. From the source I can see an input validation call, optional weight and variance arguments copied into the keyword dict, and a branch on whether the metric is a callable or a string. The string branch looks the metric up in an alias table, falls back to a test-metric table for names with a test prefix, and raises a value error for unknown names or a type error for anything else.
+
+That structure explains the numbers: cyclomatic complexity of 10, nesting of 3, fan-out of 13. It is a dispatcher with several error exits. The metric-resolution logic here looks much like what `cdist` needs, which suggests duplicated resolution code across the two entry points. My recommendation is to extract a single metric-resolution function that returns a metric record or raises, and have both paths call it. That removes a branch cluster from each function and gives the error messages one home.
+
+### `lfilter` — _signaltools.py
+
+<FunctionCard fn='lfilter' file='scipy/signal/_signaltools.py' risk='3.29' band='critical' cc='24' nd='5' fo='22' touches='51' />
+
+`lfilter` is the outlier, and the only top-five function outside the distance module. It applies an IIR or FIR digital filter along an axis, and its docstring itself steers users toward `sosfilt` for most tasks because of numerical concerns. It has the highest structural numbers of the five: cyclomatic complexity of 24, nesting depth of 5 and fan-out of 22. Its file, `scipy/signal/_signaltools.py`, has 46 commits, a bug-fix rate of 26%, no reverts, and 4 distinct authors in the last 90 days. It has 51 touches in the last year and was last changed 3 days before analysis.
+
+The docstring describes support for object dtypes, optional initial conditions, normalization by the first denominator coefficient, and an optional second return value. Each of those is a plausible source of branches, which fits a cyclomatic complexity of 24. Nesting of 5 is where I would begin: flattening it with early returns for the initial-conditions and dtype cases is a low-risk first step. Compared with the distance functions it has a smaller author pool, so a focused refactor is easier to coordinate.
+
+### `is_valid_dm` — _distance.py
+
+<FunctionCard fn='is_valid_dm' file='scipy/spatial/distance/_distance.py' risk='3.26' band='critical' cc='17' nd='3' fo='10' touches='57' />
+
+`is_valid_dm` checks whether an array is a square, symmetric distance matrix with a zero diagonal, within a tolerance. Its docstring is explicit that it does not check the triangle inequality. A cyclomatic complexity of 17 is the second highest in the file, and the signature carries a throw flag and a warning flag that change how failures are reported, plus support for lazy arrays that cannot raise or warn. Those reporting modes are likely where the branches accumulate.
+
+The fan-out of 10 is the lowest of the five, so the pain here is branch count more than coupling. I would separate checking from reporting: one function returns which condition failed, and a small wrapper decides whether to return false, raise or warn. That turns the 17 paths into a pure check plus a three-way output decision.
+
+## Where to start
+
+I would start with `_np_pdist` and `cdist` together, because they likely share metric-resolution logic and one extraction benefits both. Then I would split the two directions inside `squareform`, and separate checking from reporting in `is_valid_dm`. All four sit in a file with 57 touches in the last year and 11 distinct authors in the last 90 days, so small, reviewable extractions beat one large rewrite.
+
+For `lfilter`, the case is different: higher complexity, fewer authors, and a docstring that already points users elsewhere. I would flatten its nesting before touching anything else.
+
+For context, some quiet-tier code outside these five shows larger structural numbers, including functions in the bundled cobyqa subproject and a LAPACK wrapper. They have only 1 to 4 touches in the last year, so I would rank them behind the distance module for now.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/scipy/scipy
+cd scipy
+git checkout 61dec899f814aade24d45342c28b4b50d8f57b5e
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
