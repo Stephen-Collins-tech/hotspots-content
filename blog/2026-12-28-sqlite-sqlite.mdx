@@ -1,0 +1,130 @@
+---
+title: "SQLite's vec1 extension and core engine carry the highest activity risk"
+titleSeo: "sqlite code health: vec1 extension and VDBE lead the refactoring priority list"
+description: "Five critical-band functions across ext/vec1/vec1.c, src/select.c, src/expr.c, and src/vdbe.c are both structurally complex and were changed within the last two days."
+introContent: "Five of SQLite's most complex functions were modified in the last two days. Two of them sit in the vec1 vector extension and have each been touched 45 times in a year. If you are shipping changes to the query planner or the VDBE this week, you are working in some of the highest-ranked code in the repository."
+pubDate: 2026-12-28
+tags: ["oss", "c", "refactoring", "code-health"]
+draft: false
+repo: "sqlite/sqlite"
+commit: "4d53a1605896b4f73c2cd4d6d96bf4deef388d5a"
+language: "c"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-28T11:05:26Z"
+clone_depth: 2789
+topRisk: 3.73
+topFunction: "vec1IntegrityMethod"
+topFile: "ext/vec1/vec1.c"
+qaSection:
+  - question: "What makes the cyclomatic complexity of sqlite3VdbeExec a problem in sqlite?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a test case you need to write. sqlite3VdbeExec has a complexity of 1,056 and a fan-out of 272, meaning it directly calls 272 distinct functions, so a change anywhere in that surface can alter its behavior. A virtual machine executor naturally has a path per opcode, so some of this is inherent to the design. Even so, it was changed 2 days ago and touched 93 times in the last year, which means the path count is being exercised by ongoing edits."
+  - question: "How do I reduce cyclomatic complexity in c?"
+    answer: "The standard technique is extract-method: pull self-contained branches out into their own functions so the parent only orchestrates. As a rule of thumb, a complexity above 15 warrants splitting and above 30 warrants immediate attention. A concrete first step for selectExpander, which has a complexity of 107, is to move each of the three cases in its FROM-clause loop (subquery, common table expression, named table) into its own function, which should cut the parent's complexity by well over half. In C, keep conditional-compilation blocks with the case they guard so the preprocessor structure stays local to the extracted function."
+  - question: "Is sqlite actively maintained?"
+    answer: "Yes, on the evidence in this data. All five top hotspots are in the active tier, and all five were changed within the last two days: 0 days ago for selectExpander and sqlite3FindInIndex, 1 day ago for both vec1 functions, and 2 days ago for sqlite3VdbeExec. selectExpander and sqlite3FindInIndex have each been touched 103 times in the last year. At the repo level, 7,257 of 11,190 functions are in the active tier. Active development and high structural complexity are not mutually exclusive, and here they coincide."
+  - question: "How do I reproduce this analysis?"
+    answer: "I ran the hotspots CLI, available on GitHub, against sqlite/sqlite at commit 4d53a16. Run `git checkout 4d53a16`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repo, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A very complex function that has not been touched in a long time scores lower than a moderately complex one edited every week, because the dormant one has less near-term regression risk. For example, the quiet-tier `Jim_FormatString` has a cyclomatic complexity of 79 but an activity-weighted risk score of only 1.49, while `vec1IntegrityMethod` with a complexity of 47 scores 3.73 because it was changed yesterday. This helps focus refactoring effort on where it reduces the chance of introducing bugs now, not just where code looks complicated in the abstract."
+---
+
+Five critical-band functions are both structurally complex and in code that is changing right now: two in ext/vec1/vec1.c, plus selectExpander, sqlite3FindInIndex, and sqlite3VdbeExec in the core engine. The top-ranked function, vec1IntegrityMethod, has an activity-weighted risk score of 3.73 with a cyclomatic complexity of 47, and it was last changed 1 day ago, so I would treat it as a priority rather than a backlog item. This analysis covers sqlite/sqlite at commit 4d53a16: 11,190 functions, 1,840 of them in the critical band, and 7,257 in the active tier. I would start with the vec1 pair because their change rate is the most concentrated, then move to the three core functions that other changes pass through.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `vec1IntegrityMethod` | ext/vec1/vec1.c | 3.7 | 47 | 6 | 29 |
+| `vec1DoKANNBucket` | ext/vec1/vec1.c | 3.7 | 32 | 5 | 26 |
+| `selectExpander` | src/select.c | 3.7 | 107 | 7 | 43 |
+| `sqlite3FindInIndex` | src/expr.c | 3.7 | 55 | 7 | 33 |
+| `sqlite3VdbeExec` | src/vdbe.c | 3.6 | 1056 | 8 | 272 |
+
+## Codemod / Tooling Files in Results
+
+The five context-only functions (`JimCatchTryHelper`, `Jim_EvalObj`, `regmatch`, `regatom`, `Jim_FormatString`) live in autosetup/jimsh0.c, which appears to be a bundled Tcl-interpreter source used by the build system rather than SQLite engine code. They score highly because of their structural complexity (for example, a cyclomatic complexity of 79 for `Jim_FormatString`), not because of recent churn: each has been touched 3 times in the last year and last changed 161 days ago. To keep them out of your rankings, add `{ "exclude": ["autosetup/"] }` to `.hotspotsrc.json`.
+
+<BandChart active='7257' quiet='3933' />
+
+Most of the repository is in the active tier: 7,257 of 11,190 functions are in the active tier. That means a critical band score here is not a statement about dormant code. All five functions below are in the active tier, and every one of them was changed within the last two days.
+
+The scores are tightly bunched, between 3.64 and 3.73, so I would not read the ranking as a strict order. I would read it as a cluster of five places where complexity and churn overlap.
+
+### `vec1IntegrityMethod` — ext/vec1/vec1.c
+
+<FunctionCard fn='vec1IntegrityMethod' file='ext/vec1/vec1.c' risk='3.73' band='critical' cc='47' nd='6' fo='29' touches='45' />
+
+I would start with `vec1IntegrityMethod` because it combines a cyclomatic complexity of 47 with 45 touches in the last year and a last change just 1 day ago. The name and the signature (a virtual-table method taking a schema name, table name, flags, and an error-string out parameter) indicate an integrity check for the vec1 virtual table. The excerpt shows what that costs structurally: several locally allocated buffers and statements, repeated out-of-memory checks that jump to a shared failure label, a row-scanning loop over index entries, and corruption checks that build error messages mid-loop.
+
+<MetricBar label='Cyclomatic Complexity' value='47' threshold='10' max='60' />
+
+A fan-out of 29 means the function directly calls 29 distinct functions, so a change to any of them can alter what the integrity check sees. The file-level history adds context: 45 touches against 47 total commits, a bug-fix rate of about 89%, and 3 distinct authors in the last 90 days. No commits are explicitly linked to bugs and there are no reverts, so I read this as a young file being shaped quickly through many small fixes, not as evidence that this function is defective. The pattern does mean the function is being edited by several people while carrying many cleanup paths.
+
+My recommendation: separate the per-entry validation inside the scan loop from the setup and teardown of buffers. The scan loop is the part that grows when new index formats are added, and it is the part most worth testing in isolation with corrupt-entry fixtures.
+
+### `vec1DoKANNBucket` — ext/vec1/vec1.c
+
+<FunctionCard fn='vec1DoKANNBucket' file='ext/vec1/vec1.c' risk='3.66' band='critical' cc='32' nd='5' fo='26' touches='45' />
+
+`vec1DoKANNBucket` is in the same file and shares the same history: 45 touches in the last year, 1 day since last change, a bug-fix rate of about 89% across 47 commits, and 3 distinct authors in the last 90 days. From the name and excerpt, it scans one bucket of an index (or the whole index when the bucket number is negative) and feeds results into a nearest-neighbour heap. The excerpt shows branches on product quantization versus binary quantization versus residual encoding, each building a different lookup table before the scan loop starts.
+
+That branching on quantization mode is where the cyclomatic complexity of 32 comes from, and it is also where new modes would land. With a fan-out of 26, it is coupled to the SQL-statement helpers, the distance-table builders, and the vector encoders.
+
+My recommendation: extract the lookup-table construction into one helper per quantization mode, leaving the scan loop to deal only with decoded entries. That would take the mode branching out of the hottest loop and give each mode its own test surface.
+
+Both vec1 functions share a file, so a refactor of one will likely touch the other. I would plan them together.
+
+### `selectExpander` — src/select.c
+
+<FunctionCard fn='selectExpander' file='src/select.c' risk='3.65' band='critical' cc='107' nd='7' fo='43' touches='103' />
+
+`selectExpander` has a cyclomatic complexity of 107, a nesting depth of 7, and a fan-out of 43, and it was changed 0 days ago, with 103 touches in the last year. The name and the walker-callback signature point to the pass that expands a SELECT statement before code generation. The excerpt shows a loop over every entry in the FROM clause that branches between subqueries, common table expressions, and ordinary tables or views, with conditional-compilation blocks (omit-subquery, omit-CTE) interleaved with those branches.
+
+<MetricBar label='Cyclomatic Complexity' value='107' threshold='30' max='120' />
+
+The file-level history is the strongest case for review priority among the five: 109 total commits, a bug-fix rate of about 63%, and 4 distinct authors in the last 90 days, the widest ownership spread of the group. Again there are no explicitly bug-linked commits and no reverts, so this is context for prioritization, not a verdict. A complexity above 100 combined with a change this morning is the combination I would want covered by tests before the next edit.
+
+My recommendation: the FROM-clause loop body is the obvious extraction point. Each of its three cases (subquery, CTE, named table) can become its own function that returns a status, leaving `selectExpander` to orchestrate. Conditional-compilation branches should move with their case so the preprocessor structure stays local.
+
+### `sqlite3FindInIndex` — src/expr.c
+
+<FunctionCard fn='sqlite3FindInIndex' file='src/expr.c' risk='3.65' band='critical' cc='55' nd='7' fo='33' touches='103' />
+
+`sqlite3FindInIndex` has a cyclomatic complexity of 55, a nesting depth of 7, a fan-out of 33, 103 touches in the last year, and was changed 0 days ago. It decides how the right-hand side of an IN operator will be evaluated: the excerpt shows a rowid special case, an affinity-compatibility loop over each expression, and later index selection against the table's indexes. Its output parameters (a register for NULL status, an index-field mapping, and the chosen cursor) mean callers depend on several side effects of one call.
+
+The file history shows 108 total commits, a bug-fix rate of about 60%, and 2 distinct authors in the last 90 days. A nesting depth of 7 is above the point where I would expect a reviewer to hold the whole control flow in their head, and the combination with a fan-out of 33 means any edit has to be checked against many callees.
+
+My recommendation: pull the affinity check into a predicate function that returns whether any index of the right-hand table can be used, and pull the index-matching loop into its own function. Both are self-contained in the excerpt and would take the nesting depth down by at least two levels.
+
+### `sqlite3VdbeExec` — src/vdbe.c
+
+<FunctionCard fn='sqlite3VdbeExec' file='src/vdbe.c' risk='3.64' band='critical' cc='1056' nd='8' fo='272' touches='93' />
+
+`sqlite3VdbeExec` has a cyclomatic complexity of 1056,056 and a fan-out of 272, both an order of magnitude beyond anything else in this list. It was changed 2 days ago and touched 93 times in the last year. From the name and excerpt, it is the virtual machine's main execution function: a long list of local operand pointers, debug-only tracing blocks, progress-callback setup, and error exits via goto labels before the main dispatch.
+
+<MetricBar label='Cyclomatic Complexity' value='1056' threshold='30' max='1100' />
+
+It would be a mistake to treat this number the way I would treat 1,056 in application code. A virtual machine executor naturally has one path per opcode, and the excerpt suggests that structure. The metric still tells me something real: every opcode path is a required test case, and the fan-out of 272 means this function is coupled to a large share of the engine. The file history shows 97 total commits, a bug-fix rate of about 48%, the lowest of the five, and 3 distinct authors in the last 90 days.
+
+My recommendation is deliberately modest. I would not ask for this function to be split as a refactoring goal. I would ask that any change to it be reviewed with the opcode it touches called out explicitly, and that the debug-only blocks be kept clearly separated from the execution path so the release-build control flow stays readable.
+
+## Where to start
+
+I would take the vec1 pair first. They are in a single file, share a history of 45 touches in the last year, and were both changed yesterday, so a focused refactor there is most likely to land before the code settles further. Next is `selectExpander`, where a cyclomatic complexity of 107 and a change this morning make the missing test coverage the first thing to check. Then `sqlite3FindInIndex`, which has the most concrete extraction targets. I would leave `sqlite3VdbeExec` for last and treat it as a review-discipline problem more than a refactoring one.
+
+There is a second tier worth knowing about. The five functions in autosetup/jimsh0.c with activity-weighted risk scores between 1.49 and 1.57, are in the quiet tier and were last changed 161 days ago, with 3 touches each in the last year. They are structural debt and blast-radius risk, not live risk, and the file looks like bundled third-party code (see the note below).
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/sqlite/sqlite
+cd sqlite
+git checkout 4d53a1605896b4f73c2cd4d6d96bf4deef388d5a
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
