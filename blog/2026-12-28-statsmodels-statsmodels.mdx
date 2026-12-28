@@ -1,0 +1,108 @@
+---
+title: "statsmodels' proportion.py carries the highest activity risk: 5 functions first"
+titleSeo: "statsmodels code health: proportion.py and regression internals lead refactoring priority"
+description: "Three of the five highest activity-risk functions in statsmodels live in statsmodels/stats/proportion.py, and every top hotspot was changed on the day of analysis."
+introContent: "Three of statsmodels' five riskiest functions sit in one file, statsmodels/stats/proportion.py, and all of them were touched the day I ran the analysis. That is a module-level review problem, not a single-function one."
+pubDate: 2026-12-28
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "statsmodels/statsmodels"
+commit: "923af9d2df604bb675d2908d18b8739a6ccf9872"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-28T10:59:21Z"
+clone_depth: 8220
+topRisk: 3.83
+topFunction: "proportion_confint"
+topFile: "statsmodels/stats/proportion.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of proportion_confint a problem in statsmodels?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a required test case. `proportion_confint` has a value of 47 against a common guideline of around 10 for moderate complexity, and values above 30 are generally treated as high. Its docstring lists six interval methods and three alternatives, plus pandas and array shape handling, so the paths multiply across method, alternative and input type. Combined with a fan-out of 34 distinct called functions, a change to any one branch needs reasoning about a lot of surrounding behavior."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "Use extract-method and decompose-conditional: pull each branch of a dispatch into its own named function and leave the original as a thin selector. As a rule of thumb, a value above 15 warrants splitting, and above 30 warrants immediate attention. A concrete first step for `proportion_confint` is to move each of the six interval methods into its own private function and replace the branching with a lookup from method name to function, which should cut the main function's path count by more than half. Then add direct tests per method, including the zero-count and full-count boundaries the docstring documents."
+  - question: "Is statsmodels actively maintained?"
+    answer: "The data says yes. All 6,333 analyzed functions are in the active tier, and each of the five top hotspots was last changed 0 days before the analysis. The touch counts in the last year range from 99 for the three functions in `statsmodels/stats/proportion.py` to 122 for `el_test`, with 113 for `_fit_irls`, and the files show between 11 and 13 distinct authors in the last 90 days. Active development and high structural complexity coexist here, which is why these functions rank as live regression risks rather than dormant debt."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis runs with the hotspots CLI, which is published on GitHub, and I analyzed commit 923af9d. Run `git checkout 923af9d`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions covered in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with cyclomatic complexity 80 that hasn't been touched in two years scores lower than one with complexity 20 that is touched every week, because the dormant function has lower near-term regression risk. This focuses refactoring effort on where it lowers the chance of introducing bugs now, not just where code looks complicated in the abstract. It is a prioritization signal, not a judgment of the maintainers or a claim that the code is defective."
+---
+
+Three of the five highest-risk functions in statsmodels live in one file, `statsmodels/stats/proportion.py`: `proportion_confint`, `confint_proportions_2indep` and `test_proportions_2indep`, all in the critical band. The top function, `proportion_confint`, has an activity-weighted risk score of 3.83 and 99 touches in the last year, with its last change 0 days ago, so this is a live regression risk rather than a backlog item. The analysis covers 6,333 functions in statsmodels, of which 542 are critical, and every one of them sits in the active tier. I would start with `proportion_confint` because it combines cyclomatic complexity of 47 with fan-out of 34 in code that is changing now.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `proportion_confint` | statsmodels/stats/proportion.py | 3.8 | 47 | 5 | 34 |
+| `confint_proportions_2indep` | statsmodels/stats/proportion.py | 3.7 | 32 | 3 | 21 |
+| `el_test` | statsmodels/regression/linear_model.py | 3.7 | 25 | 4 | 23 |
+| `test_proportions_2indep` | statsmodels/stats/proportion.py | 3.7 | 29 | 3 | 16 |
+| `_fit_irls` | statsmodels/genmod/generalized_linear_model.py | 3.7 | 28 | 3 | 37 |
+
+<BandChart active='6333' quiet='0' />
+
+Every one of the 6,333 functions I analyzed is in the active tier, so the tier does not separate the top five from the rest. What separates them is structure. All five carry cyclomatic complexity between 25 and 47 and fan-out between 16 and 37, in files that were last changed 0 days before the analysis. That is the case for review: complex code in files that people are editing today.
+
+## The proportion.py cluster
+
+Three of the five hotspots share one file, which means they also share one history. Each reports 99 touches in the last year, 119 total commits to the file, a bug-fix rate of 53%, no reverts, and 11 distinct authors in the last 90 days. The pull-request review comment density at file level is 1.5, a modest figure. A bug-fix rate above half does not mean these functions are defective. It does mean a large share of the commits to this file were fixes, so I would read it as a file where correctness details keep getting refined. The file-level signals are identical across the three functions because they describe the file, not the individual function.
+
+The source excerpts show why this file keeps changing. The docstrings carry multiple 0.16.0 version-change notes covering pandas broadcasting and labelling rules, deprecation of complex-valued inputs, and conversion of NumPy integer and boolean inputs to double. That is a lot of input-handling policy sitting in the same functions as the statistical logic.
+
+### `proportion_confint` — proportion.py
+
+<FunctionCard fn='proportion_confint' file='statsmodels/stats/proportion.py' risk='3.83' band='critical' cc='47' nd='5' fo='34' touches='99' />
+
+<MetricBar label='Cyclomatic Complexity' value='47' threshold='10' max='60' />
+
+This is the top hotspot by activity-weighted risk, with cyclomatic complexity of 47, nesting depth of 5 and fan-out of 34. The signature takes a method argument and the docstring lists six interval methods: normal, agresti_coull, beta, wilson, jeffreys and binom_test. It also takes an alternative argument for two-sided versus one-sided intervals. A single function dispatching across six methods and three alternatives, plus pandas and array shape handling described in the docstring, accounts for a lot of those 47 paths. The docstring also documents method-specific edge behavior: clipping to [0, 1] for some methods, and a changed boundary behavior for the Jeffreys interval at zero counts and full counts.
+
+Fan-out of 34 is the part I would worry about in Python, where types resolve at runtime and the real coupling is probably wider than the count suggests. My recommendation: split the per-method interval computations into small private functions with one responsibility each, and keep `proportion_confint` as a thin dispatcher that validates inputs, selects the method and applies the alternative. Then test each method function directly at the boundaries the docstring calls out, such as a count of zero and a count equal to the number of observations.
+
+### `confint_proportions_2indep` — proportion.py
+
+<FunctionCard fn='confint_proportions_2indep' file='statsmodels/stats/proportion.py' risk='3.71' band='critical' cc='32' nd='3' fo='21' touches='99' />
+
+This function computes confidence intervals for comparing two independent proportions, with cyclomatic complexity of 32, nesting depth of 3 and fan-out of 21. The docstring shows a method matrix: three comparison types (difference, ratio, odds ratio), each with its own set of methods including Wald, Agresti-Caffo, Newcombe, log, logit and score variants. Nesting is shallow, so the complexity is breadth, not depth, which is consistent with a dispatch across comparison and method combinations.
+
+The 0.16.0 notes describe a bug class worth taking seriously: score intervals for int8 and uint8 counts were wrong or raised, and ratio score limits were corrected at zero counts. Numeric-type handling and edge-count handling are exactly what a shared input-normalization step would centralize. I would extract that normalization into one helper used by all three proportion functions in this file, and then split the comparison-specific interval logic by comparison type.
+
+## The other two hotspots
+
+### `el_test` — linear_model.py
+
+<FunctionCard fn='el_test' file='statsmodels/regression/linear_model.py' risk='3.7' band='critical' cc='25' nd='4' fo='23' touches='122' />
+
+`el_test` runs empirical likelihood tests of single or joint hypotheses on regression parameters. It has the most touches of the five at 122 in the last year, with 137 total commits to the file, and the highest file-level bug-fix rate at 60%. Pull-request review comment density for the file is 5.6, well above the 0.14 to 1.5 seen on the other hotspot files, so reviewers have been discussing changes here more heavily. Neither number says this function is defective. Together they say this file attracts both fixes and discussion.
+
+The signature explains part of the complexity. It takes return_weights, ret_params, a method choice between Nelder-Mead and Powell, a stochastic_exog flag, and a result_object option. The docstring describes a staged deprecation: the return type is moving from a plain tuple to a named tuple, with a FutureWarning on some argument combinations and mandatory change planned for later releases. Return-shape branching driven by a deprecation is the kind of logic that adds paths now and should shrink once the migration finishes. My recommendation is to isolate the return-shape decision into one small function, so the deprecation can be removed by deleting a single helper rather than untangling branches inside the optimization code.
+
+### `_fit_irls` — generalized_linear_model.py
+
+<FunctionCard fn='_fit_irls' file='statsmodels/genmod/generalized_linear_model.py' risk='3.69' band='critical' cc='28' nd='3' fo='37' touches='113' />
+
+<MetricBar label='Fan-out' value='37' threshold='15' max='40' />
+
+`_fit_irls` fits a generalized linear model with iteratively reweighted least squares, and it has the highest fan-out in the set at 37, with cyclomatic complexity of 28 and nesting depth of 3. The file has 113 touches in the last year out of 145 total commits, a bug-fix rate of 46%, and 13 distinct authors in the last 90 days, the widest ownership spread of the five. The review comment density is 0.14, the lowest of the group.
+
+The excerpt shows several responsibilities inside one function: reading tuning options from keyword arguments, validating starting parameters and raising when the mean or weights are not finite, computing the first deviance and raising on NaN, tracking history, a special case for zero iterations, and the iteration loop itself. The comments describe step halving that depends on whether the link is canonical. That is a good candidate for extraction: an option-parsing step, a start-up validation step, and an iteration-step function that owns the halving rule. Fan-out of 37 combined with 13 recent authors means a change here can surprise more people than a change in the proportion file.
+
+## Where to start
+
+I would start with `proportion_confint` because it has the highest activity-weighted risk score at 3.83, the highest cyclomatic complexity at 47, and the deepest nesting at 5, in a file touched 99 times in the last year. Then I would treat the three proportion.py functions as one refactoring project, since they share input-normalization concerns and a method matrix, and extracting shared helpers pays off three times. After that, `_fit_irls` is next for its fan-out of 37 and its 13 recent authors, and `el_test` is best handled alongside the planned return-type migration, when the branching it carries for the deprecation can be removed.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/statsmodels/statsmodels
+cd statsmodels
+git checkout 923af9d2df604bb675d2908d18b8739a6ccf9872
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
