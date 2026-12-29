@@ -1,0 +1,110 @@
+---
+title: "Vim's evalfunc.c carries the highest activity risk — 5 functions to address first"
+titleSeo: "vim code health: evalfunc.c leads refactoring priority across 12,188 functions"
+description: "All five top-ranked hotspots in vim/vim live in src/evalfunc.c, each critical-band and in code that was changed on the day of analysis."
+introContent: "All five of the highest-risk functions in vim/vim sit in one file, src/evalfunc.c, and that file was modified the day I ran the analysis. If you touch Vim script built-ins, this is the module where complexity and churn overlap."
+pubDate: 2026-12-29
+tags: ["oss", "vim script", "refactoring", "code-health"]
+draft: false
+repo: "vim/vim"
+commit: "5febd7c3ee99ad7a9aecfefd948512af0de74381"
+language: "vim script"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-29T10:34:05Z"
+clone_depth: 2521
+topRisk: 3.66
+topFunction: "find_some_match"
+topFile: "src/evalfunc.c"
+qaSection:
+  - question: "What makes the fan-out of f_getinfo a problem in vim?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is a strong coupling signal. `f_getinfo` has a fan-out of 39, the highest in src/evalfunc.c, which means a change inside it can interact with 39 different callees. That makes it harder to test in isolation and harder to predict what a modification will affect. Because the function lives in a file changed 62 times in the last year, that coupling is exposed to frequent edits."
+  - question: "How do I reduce cyclomatic complexity in vim script built-ins like common_function?"
+    answer: "The usual technique is extract-method combined with decomposing conditionals: pull each cohesive branch group into a named helper. A cyclomatic complexity above 15 warrants splitting and above 30 warrants immediate attention; `common_function` sits at 66. A concrete first step is to separate function-name resolution and validation from argument binding, which should remove a large share of the branches in one move. Apply the same idea to `find_some_match` by extracting its per-type result setup."
+  - question: "Is vim actively maintained?"
+    answer: "The data says yes for the code I looked at. All five top hotspots are in the active tier, each with 62 touches in the last year and 0 days since its last change, and src/evalfunc.c had 7 distinct authors in the last 90 days. Not everything is moving, though: 4,153 of the 12,188 functions are in the quiet tier. For example, `ex_hardcopy` in src/hardcopy.c has 9 touches in the last year and was last changed 145 days ago. Active development and structural complexity coexist here, and the activity is exactly why the evalfunc.c functions rank at the top."
+  - question: "How do I reproduce this analysis?"
+    answer: "The hotspots CLI is on GitHub, and I analyzed vim/vim at commit 5febd7c. Run `git checkout 5febd7c` and then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions shown in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that has not been touched in two years scores lower than one with a complexity of 20 that changes every week, because the dormant one has lower near-term regression risk. In this analysis the top five scores run from 3.53 to 3.66, all in src/evalfunc.c. The score helps direct refactoring toward code where a mistake is most likely to be introduced now, not just code that looks complicated in the abstract."
+---
+
+src/evalfunc.c holds all 5 of the top hotspots in vim/vim, so this is a module-level problem rather than one bad function: `find_some_match`, `common_function`, `f_getinfo`, `f_setreg` and `f_feedkeys` are all critical-band, all in the active tier, and all have an activity-weighted risk score between 3.53 and 3.66. The file was touched 62 times in the last year and 0 days have passed since its last change, which suggests this is an active area of change rather than a backlog item. The repository has 12,188 functions, 2,433 of them critical, so the concentration of the top five in one file stands out even against that large critical pool.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `find_some_match` | src/evalfunc.c | 3.7 | 58 | 6 | 25 |
+| `common_function` | src/evalfunc.c | 3.6 | 66 | 5 | 35 |
+| `f_getinfo` | src/evalfunc.c | 3.5 | 48 | 3 | 39 |
+| `f_setreg` | src/evalfunc.c | 3.5 | 38 | 4 | 20 |
+| `f_feedkeys` | src/evalfunc.c | 3.5 | 36 | 4 | 16 |
+
+<BandChart active='8035' quiet='4153' />
+
+Most of vim/vim is in the active tier: 8,035 functions against 4,153 quiet ones. That makes the tier of the top five less surprising on its own. What stands out is that all five share one file, and that file has 7 distinct authors in the last 90 days. Every function in it carries the same file-level history: 62 commits in the last year, a bug-fix rate of 14.52%, and 1 revert. The file-level counts of bug-linked commits and review comment density are both zero. I read that as a complex, busy file with a modest defect history, not a file with a documented trail of problems. These are file-level signals and they do not prove any individual function is defective.
+
+The five functions are interpreter built-ins for Vim script, judging by the `f_` prefix and the file name. Several share a shape visible in the source excerpts: they validate arguments at the top, branch on argument types, and then dispatch into a long tail of option handling. That is a common pattern for built-in function implementations, and it is also where cyclomatic complexity accumulates.
+
+### `find_some_match` — src/evalfunc.c
+
+<FunctionCard fn='find_some_match' file='src/evalfunc.c' risk='3.66' band='critical' cc='58' nd='6' fo='25' touches='62' />
+
+I would start with `find_some_match` because it has the highest activity-weighted risk score in the repository, 3.66, and the deepest nesting of the five at 6. Its cyclomatic complexity is 58 and its fan-out is 25. From the excerpt, it is the shared implementation behind the match-style built-ins: it takes a match type, handles string and list inputs, and has separate setup paths for list, position and string results. It also saves and replaces a global option value up front and relies on `goto theend` for cleanup, so any new early return has to respect that cleanup path.
+
+<MetricBar label='Cyclomatic Complexity' value='58' threshold='10' max='70' />
+
+My recommendation: split the per-type result initialization (the list, position and string setup at the top) into a small helper, and pull the list-versus-string input handling into its own function. That removes branches that do not interact with the matching loop and shrinks the part a reviewer must hold in their head.
+
+### `common_function` — src/evalfunc.c
+
+<FunctionCard fn='common_function' file='src/evalfunc.c' risk='3.64' band='critical' cc='66' nd='5' fo='35' touches='62' />
+
+`common_function` has the highest cyclomatic complexity of the five at 66 and a fan-out of 35. The name and excerpt suggest it is the shared body for creating function references and partials, with a flag distinguishing the funcref case. It branches on whether the first argument is a function, a partial or a string, validates names, and handles script-local name expansion. A fan-out of 35 means it calls 35 distinct functions, so a change here can ripple into name resolution, error reporting and partial handling.
+
+<MetricBar label='Fan-out' value='35' threshold='15' max='40' />
+
+My recommendation: extract the name-resolution block (the part that translates and validates the function name) from the argument-binding block. Those are two separate concerns that currently share one set of local variables.
+
+### `f_getinfo` — src/evalfunc.c
+
+<FunctionCard fn='f_getinfo' file='src/evalfunc.c' risk='3.55' band='critical' cc='48' nd='3' fo='39' touches='62' />
+
+`f_getinfo` has the highest fan-out in the file, 39, with a cyclomatic complexity of 48 but shallow nesting of 3. That profile reads as breadth rather than depth: the excerpt shows a lookup of a kind name in a table, an options-dictionary loop, and then early-return branches per kind (variables, commands, options, and more). Each kind delegates to a different subsystem, which explains the coupling.
+
+My recommendation: since the kind has already been resolved into an enum by the time the per-kind branches start, a dispatch to one small handler per kind would flatten the function and make each kind testable alone. Shallow nesting makes this an easier extraction than the others.
+
+### `f_setreg` — src/evalfunc.c
+
+<FunctionCard fn='f_setreg' file='src/evalfunc.c' risk='3.54' band='critical' cc='38' nd='4' fo='20' touches='62' />
+
+`f_setreg` has a cyclomatic complexity of 38, nesting of 4 and fan-out of 20. From the excerpt it accepts either a plain value or a dictionary form with keys for contents, register type and a pointer to another register, and it has special handling for the unnamed register and an empty dictionary. The dictionary path and the positional-argument path are two distinct input protocols living in one function.
+
+My recommendation: separate argument parsing from the register write. A function that parses both forms into a small set of locals and then calls one write routine would cut the branching that currently mixes validation with side effects.
+
+### `f_feedkeys` — src/evalfunc.c
+
+<FunctionCard fn='f_feedkeys' file='src/evalfunc.c' risk='3.53' band='critical' cc='36' nd='4' fo='16' touches='62' />
+
+`f_feedkeys` is the smallest of the five, with a cyclomatic complexity of 36, nesting of 4 and fan-out of 16. The excerpt shows a switch over single-character flags, a sandbox check, and platform-conditional compilation blocks for a low-level input path. Preprocessor branches do not always show up cleanly in complexity counts, so the real number of build variants a reviewer must consider may be higher than 36 suggests.
+
+My recommendation: move the flag parsing into a helper that returns a small flags structure, and isolate the low-level input path behind its own function so the conditional compilation sits in one place.
+
+## Where to start
+
+I would treat src/evalfunc.c as one review unit rather than five separate tickets. The five functions share the same file history, so a refactoring plan that touches them together is cheaper to review than five unrelated ones. If I had to pick one, I would begin with `find_some_match`: highest risk score, deepest nesting, and a global option swap with `goto`-based cleanup that makes every future edit more delicate. Quiet-tier critical functions elsewhere in the repository are a different category. They are structural debt that has not been touched recently, so their blast radius matters when they are next changed, but they are not the priority that evalfunc.c is.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/vim/vim
+cd vim
+git checkout 5febd7c3ee99ad7a9aecfefd948512af0de74381
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
