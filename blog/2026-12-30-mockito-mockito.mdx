@@ -1,0 +1,106 @@
+---
+title: "Mockito's verification and DoNotMock code carries the highest activity risk"
+titleSeo: "mockito code health: verification timing and DoNotMock enforcement lead refactoring priority"
+description: "Four of the five highest-risk functions in mockito/mockito sit in two small areas, time-based verification and DoNotMock enforcement, and all four were changed in the last week."
+introContent: "Four of mockito's five riskiest functions are in code that changed in the last seven days, and two of them were modified on the day of the analysis. They are small functions with modest complexity, which is part of why they deserve a closer look."
+pubDate: 2026-12-30
+tags: ["oss", "java", "refactoring", "code-health"]
+draft: true
+repo: "mockito/mockito"
+commit: "660f57630fd3e2e8c11115e97832bf6d4cd1f7ba"
+language: "java"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-30T10:34:52Z"
+clone_depth: 67
+topRisk: 1.82
+topFunction: "verifyOverTime"
+topFile: "mockito-core/src/main/java/org/mockito/internal/verification/VerificationOverTimeImpl.java"
+qaSection:
+  - question: "What makes the nesting and fan-out in awaitChange a problem in mockito?"
+    answer: "Nesting depth is the deepest level of nested control structures, and fan-out is the count of distinct functions a method calls. `awaitChange` in `InvocationSignal.java` has a nesting depth of 4 and a fan-out of 8, and it combines an early return, a synchronized block, a timed-wait loop, and interrupt handling. Each layer adds a path a reader has to track, and with threads involved the interleavings are not visible in the metrics at all. That makes it expensive to change safely, especially as it was last modified 7 days ago and sits in the active tier with 1 touch in the last year."
+  - question: "How do I reduce cyclomatic complexity in Java code like DoNotMockEnforcer?"
+    answer: "The usual technique is extract-method, often combined with a small helper that captures a repeated pattern. In `recursiveCheckDoNotMockAnnotationForType`, which has a cyclomatic complexity of 7, the same 'if the result is not null, return it' check repeats three times. A helper that returns the first non-null warning across a list of candidate types would collapse most of those branches. As a rough guide, I start looking at anything above 10 and treat 30 or more as urgent, so this function is well below the threshold but still worth tidying while it is under active change (last changed 0 days ago)."
+  - question: "Is mockito actively maintained?"
+    answer: "The data points to yes. Of 5,825 functions analyzed, 1,047 are in the active tier, and four of my top five functions were changed within the last 7 days; `recursiveCheckDoNotMockAnnotationForType` and `checkTypeForDoNotMockViolation` were changed 0 days ago, each with 2 touches in the last year. The one quiet function in the top five, `print`, has 1 touch in the last year and hasn't been changed in 71 days. Active development and structural debt coexist here: 60 functions are in the critical band while the library is being worked on."
+  - question: "How do I reproduce this analysis?"
+    answer: "Check out commit 660f576 of mockito/mockito, then run `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain` from the repository root. The CLI is open source on GitHub. On your own repository you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently a file has changed. A function that is hard to understand and sits in changing code scores highest. A complex function that hasn't been touched in two years scores lower than a moderately complex one edited every week, because its near-term regression risk is lower. That ordering points refactoring effort at the code where a mistake is most likely to be introduced now, not just where the code looks complicated in the abstract."
+---
+
+Four of the five highest-ranked functions in mockito/mockito are in code that changed recently, which makes them worth reviewing before the next change lands. The top two, `verifyOverTime` and `awaitChange`, were last changed 7 days ago, and the two in `DoNotMockEnforcer.java` were changed 0 days ago. Mockito is a Java mocking framework; I analyzed 5,825 functions at commit 660f576, and 60 of them are in the critical band. If you are shipping code against verification timing or mock-creation checks this week, these are the functions I would read first.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `verifyOverTime` | mockito-core/src/main/java/org/mockito/internal/verification/VerificationOverTimeImpl.java | 1.8 | 6 | 3 | 7 |
+| `awaitChange` | mockito-core/src/main/java/org/mockito/internal/verification/InvocationSignal.java | 1.8 | 5 | 4 | 8 |
+| `recursiveCheckDoNotMockAnnotationForType` | mockito-core/src/main/java/org/mockito/plugins/DoNotMockEnforcer.java | 1.8 | 7 | 2 | 7 |
+| `checkTypeForDoNotMockViolation` | mockito-core/src/main/java/org/mockito/plugins/DoNotMockEnforcer.java | 1.6 | 4 | 2 | 4 |
+| `print` | mockito-core/src/main/java/org/mockito/internal/matchers/text/DefaultValueRenderer.java | 1.1 | 12 | 1 | 11 |
+
+These are not the most complex functions in the repository by raw cyclomatic complexity. The highest CC here is 12. They rank high because moderate complexity, deep nesting or broad fan-out, and recent change coincide. Mockito is a library, so anything in `org.mockito.plugins` or the verification internals has callers who inherit the blast radius of a change.
+
+<BandChart active='1047' quiet='4778' />
+
+Only 1,047 of 5,825 functions are in the active tier. Four of my top five are in that group, and the same four sit in the critical or high band. That overlap is what I mean by live regression risk.
+
+### `verifyOverTime` — VerificationOverTimeImpl.java
+
+<FunctionCard fn='verifyOverTime' file='mockito-core/src/main/java/org/mockito/internal/verification/VerificationOverTimeImpl.java' risk='1.82' band='critical' cc='6' nd='3' fo='7' touches='2' />
+
+I would start with `verifyOverTime` because it has the highest activity-weighted risk score in the analysis, 1.82, and it was last changed 7 days ago with 2 touches in the last year. The excerpt shows an unbounded `while (true)` loop that starts a timer, runs a verification pass against a delegate, and catches `AssertionError`. It then decides whether to return early on success, record the error and retry, or break on the final pass. A `finally` block ends each pass, and between passes the function waits for a change signal.
+
+CC 6 and ND 3 are not alarming, but the control flow is not what the numbers suggest. The loop exit depends on a timer state, a success flag, and a captured error variable that is reset on a later successful pass. That is a small state machine in one method. A fan-out of 7 also ties it to the timer, the signal class, the delegate, and the failure-recovery check. File-level history is quiet: 2 commits total, no bug-linked commits, no reverts, 1 distinct author in the last 90 days. I read this as maintainability debt in code that is currently being edited, not a defect signal.
+
+My recommendation is to pin down the exit conditions with tests before the next change: success with early return, success without early return after an earlier failure, final-pass failure, and the non-recoverable failure path that rethrows immediately. Then consider extracting the single-pass body so the loop only manages timing.
+
+### `awaitChange` — InvocationSignal.java
+
+<FunctionCard fn='awaitChange' file='mockito-core/src/main/java/org/mockito/internal/verification/InvocationSignal.java' risk='1.81' band='critical' cc='5' nd='4' fo='8' touches='1' />
+
+`awaitChange` is the companion to `verifyOverTime`: an activity-weighted risk score of 1.81, last changed 7 days ago, 1 touch in the last year. It has the deepest nesting in my top five at ND 4, with CC 5 and FO 8. From the excerpt, it returns early if another thread already changed the state, then enters a synchronized block, increments a waiting counter, and loops on timed waits until the change counter moves or the timer runs out. It handles `InterruptedException` by restoring the interrupt flag and throwing a runtime exception, and a `finally` block decrements the waiting counter.
+
+The metrics understate the difficulty here. Concurrency code is hard to reason about because the interleavings do not show up in cyclomatic complexity. The paths that matter are the early return before the lock, the timeout return inside the loop, the interrupt path, and the cleanup that must run in every case. The file has 1 commit in its history with no bug or revert signals, so I am flagging reasoning cost, not a known problem.
+
+I would add a focused concurrency test that signals from another thread at different points relative to the wait, and one that interrupts a waiting thread and asserts the flag is preserved. If the timeout handling inside the loop gets any more complicated, I would pull the wait step into its own helper so the synchronized region stays short.
+
+### `recursiveCheckDoNotMockAnnotationForType` — DoNotMockEnforcer.java
+
+<FunctionCard fn='recursiveCheckDoNotMockAnnotationForType' file='mockito-core/src/main/java/org/mockito/plugins/DoNotMockEnforcer.java' risk='1.79' band='critical' cc='7' nd='2' fo='7' touches='2' />
+
+These two share a file and a hazard, so I am treating them together. Both were changed 0 days ago, both have 2 touches in the last year, and both sit in the plugins package, which is the extension surface for mockito users. `recursiveCheckDoNotMockAnnotationForType` has an activity-weighted risk score of 1.79 (critical band, CC 7, ND 2, FO 7). `checkTypeForDoNotMockViolation` scores 1.63 (high band, CC 4, ND 2, FO 4).
+
+The excerpt shows mutual recursion. The recursive method checks a type against a cache of known-mockable types, asks the check method for a violation, then recurses into the superclass and each interface before adding the type to the cache. The check method calls back into the recursive one for the type to mock and for each extra interface. That cycle, plus a shared static cache of weakly referenced types, is what makes this pair worth attention. Branch count is low, but correctness depends on traversal order, cache population timing, and the fact that the cache is static.
+
+The repeated early-return pattern (null check, cache check, then three separate 'if warning is not null return' blocks) accounts for most of the CC 7. A small helper that returns the first non-null warning across a collection of candidate types would cut the repetition and make the traversal easier to see. Before touching it, I would add tests for diamond-shaped interface hierarchies and for a type reached through two paths, since the cache is only written at the end of a clean traversal. The history is thin, with 2 commits, no bug-linked commits and no reverts, so this is a review-priority call driven by recent change, not past trouble.
+
+### `print` — DefaultValueRenderer.java
+
+<FunctionCard fn='print' file='mockito-core/src/main/java/org/mockito/internal/matchers/text/DefaultValueRenderer.java' risk='1.11' band='critical' cc='12' nd='1' fo='11' touches='1' />
+
+`print` is the one quiet function in my top five, and I frame it differently. It has the highest cyclomatic complexity of the group at CC 12 and a fan-out of 11, with an activity-weighted risk score of 1.11. It has 1 touch in the last year and hasn't been changed in 71 days. That makes it structural debt with a high blast radius when next touched, not a live regression risk.
+
+The excerpt shows a flat chain of type checks: null, String, Character, Long, Double, Float, Short, Byte, Map, arrays (with an anonymous iterator class), and a formatted-text wrapper, before falling back to a generic description. ND 1 means it is easy to read top to bottom, but every new value type adds another branch and another test case. Other functions in the same file share the same 71-day dormancy, so the whole file looks like one cluster of debt.
+
+Because it isn't changing, I would not interrupt other work for it. The next time someone needs to add a type to the renderer, I would replace the instanceof chain with a small registry of type-to-formatter handlers first, so the new case does not become CC 13.
+
+## Where to start
+
+If I had one afternoon, I would spend it on the pair in `VerificationOverTimeImpl.java` and `InvocationSignal.java`, since they are the highest-ranked and are two halves of one timing mechanism. Tests that fix the exit conditions and the interrupt behavior are cheap and protect whatever change is currently in flight. I would review `DoNotMockEnforcer.java` next, because both functions changed on the day of the analysis and the mutual recursion is easy to break by accident. I would leave `print` in `DefaultValueRenderer.java` until someone next needs to extend it. None of the files in this list show bug-linked commits or reverts, so the argument for all five is complexity plus recent change (and, for `print`, blast radius), not a defect history.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/mockito/mockito
+cd mockito
+git checkout 660f57630fd3e2e8c11115e97832bf6d4cd1f7ba
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
