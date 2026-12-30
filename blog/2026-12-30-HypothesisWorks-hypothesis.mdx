@@ -1,0 +1,139 @@
+---
+title: "Hypothesis's core engine carries the highest activity risk — 5 functions to address first"
+titleSeo: "hypothesis code health: _from_type and the conjecture engine lead refactoring priorities"
+description: "The five highest-risk functions in HypothesisWorks/hypothesis are all critical-band and all in code touched within the last day, spread across strategy resolution, explicit examples, the conjecture engine, and release tooling."
+introContent: "Five critical-band functions in Hypothesis were changed within the last day, and two of them share the same engine file. I walk through which to review first and why."
+pubDate: 2026-12-30
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "HypothesisWorks/hypothesis"
+commit: "d772a4212f56e8f22d6ad753b0c6c5ea788cf4fd"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-30T10:32:51Z"
+clone_depth: 1535
+topRisk: 3.44
+topFunction: "_from_type"
+topFile: "hypothesis/src/hypothesis/strategies/_internal/core.py"
+qaSection:
+  - question: "What makes the cyclomatic complexity of 84 in _from_type a problem in hypothesis?"
+    answer: "Cyclomatic complexity counts the independent execution paths through a function, and each path is a potential bug surface and a test case you need. A value of 10 is moderate and 30 or more is high, so 84 is far beyond the usual review threshold. In `_from_type`, those paths come from checking many kinds of Python types in sequence, plus registered extra-module resolvers, so a change to one branch can interact with the others in ways that are hard to see. It is also changed often, with 43 touches in the last year and a last change one day ago, so reviewers keep meeting that complexity."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The standard technique is extract-method combined with decompose-conditional: pull each branch of a long if-chain into a small named function, then dispatch to it. A value above 15 deserves a closer look, and above 30 deserves prompt attention. A concrete first step for `_from_type` is to move the NewType and type-alias branches into their own resolver functions, which are similar in shape and have no dependence on the other branches. For `execute_explicit_examples`, extracting the argument-validation block into its own function cuts both complexity and its nesting depth of 7."
+  - question: "Is hypothesis actively maintained?"
+    answer: "The data says yes. All five top functions are in the active tier, and all five were last changed one day ago or less (two on the day of analysis). They were touched between 39 and 98 times in the last year, and the engine file had 6 distinct authors in the last 90 days. Of 2,560 functions analyzed, 2,060 are in active files. Active development and high structural complexity coexist here, which is why activity-weighted risk surfaces these functions."
+  - question: "How do I reproduce this analysis?"
+    answer: "The hotspots CLI is on GitHub, and I analyzed commit d772a42. Run `git checkout d772a42`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the code has changed. Functions that are both hard to understand and in changing code score highest. A function with a cyclomatic complexity of 80 that hasn't been touched in two years scores much lower than one with a complexity of 20 touched every week, because the dormant one has lower near-term regression risk. This points refactoring effort at where it reduces the chance of introducing bugs now, not merely where code looks complicated in the abstract."
+---
+
+Five functions in Hypothesis are both structurally critical and in code that was changed within the last day, so anyone shipping a change to strategy resolution, explicit examples, or the conjecture engine this week is working in code that is under active change. I would start with `_from_type` in `strategies/_internal/core.py`: an activity-weighted risk score of 3.44, a cyclomatic complexity of 84, and 43 touches in the last year make it complex and changing at the same time, not a backlog item. Of the 2,560 functions I analyzed, 249 are critical and 2,060 sit in the active tier, so this list is a sharp cut from a repository where most code is moving.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `_from_type` | hypothesis/src/hypothesis/strategies/_internal/core.py | 3.4 | 84 | 6 | 78 |
+| `execute_explicit_examples` | hypothesis/src/hypothesis/core.py | 3.4 | 33 | 7 | 47 |
+| `test_function` | hypothesis/src/hypothesis/internal/conjecture/engine.py | 3.3 | 53 | 4 | 41 |
+| `format` | tooling/src/hypothesistooling/__main__.py | 3.3 | 25 | 5 | 27 |
+| `reuse_existing_test_cases` | hypothesis/src/hypothesis/internal/conjecture/engine.py | 3.3 | 31 | 5 | 23 |
+
+## Codemod / Tooling Files in Results
+
+One of the top five, `format` in `tooling/src/hypothesistooling/__main__.py`, is repository tooling rather than shipped library code. It scored highly because of 98 touches in the last year, the most of any function here, combined with moderate complexity. To focus on the library itself, add `{ "exclude": ["tooling/"] }` to `.hotspotsrc.json`.
+
+The repository is overwhelmingly active: 2,060 of 2,560 functions are in files being worked on, and only 500 are quiet. That matters for how to read the top of the list. High-band code here is rarely dormant, so structural risk tends to coincide with ongoing change.
+
+<BandChart active='2060' quiet='500' />
+
+All five top functions are critical band and active tier, and their activity-weighted risk scores are tightly packed between 3.32 and 3.44. They are not one problem. Four are core library code (`_from_type`, `execute_explicit_examples`, and two functions in `engine.py`), and one is repository tooling (`format`). I treat them in order of score, grouping the two engine functions together.
+
+### `_from_type` — core.py
+
+<FunctionCard fn='_from_type' file='hypothesis/src/hypothesis/strategies/_internal/core.py' risk='3.44' band='critical' cc='84' nd='6' fo='78' touches='43' />
+
+This is where Hypothesis resolves a Python type into a search strategy, which is the heart of `from_type`. The metrics say it carries a lot of branching: a cyclomatic complexity of 84, nesting depth of 6, and fan-out of 78 distinct calls.
+
+<MetricBar label='Cyclomatic Complexity' value='84' threshold='10' max='100' />
+
+From the source excerpt, I can see the function defines two nested helpers (`as_strategy` and `from_type_guarded`), consults registered extra-module resolvers, and then walks a long chain of type-kind checks: `NewType`, type alias types, parametrized aliases, and more beyond what the excerpt shows. There is also a comment noting that a refactor to move an import to the top level is blocked by circular imports.
+
+In Python, a fan-out of 78 understates the coupling, because the calls resolve at runtime against whatever types and registered resolvers a user supplies. The file-level history is mild: 53 total commits, no bug-linked commits, no reverts, and a bug-fix rate of 23%. There are 8 distinct authors in the last 90 days and a high review-comment density of 0.78, which suggests reviewers are engaging heavily with changes here. I read that as a maintainability and review-load signal rather than evidence of defects.
+
+My recommendation: split the dispatch chain into a table of small resolver functions, one per type kind, each testable on its own. Start by lifting the `NewType` and type-alias branches, since they are near-duplicates in shape and each fits a single-purpose function. That alone should cut the complexity noticeably without touching the registered-resolver path.
+
+### `execute_explicit_examples` — core.py
+
+<FunctionCard fn='execute_explicit_examples' file='hypothesis/src/hypothesis/core.py' risk='3.38' band='critical' cc='33' nd='7' fo='47' touches='42' />
+
+The name and the excerpt agree: this runs the examples attached with `@example`. Its complexity is lower than `_from_type` (33), but nesting depth of 7 is the deepest in this set, and fan-out is 47.
+
+<MetricBar label='Max Nesting Depth' value='7' threshold='4' max='10' />
+
+The excerpt shows two jobs interleaved. The first half validates that `@example` arguments line up with `@given` parameters, with several distinct `InvalidArgument` failure paths for positional-only parameters, too many arguments, and mismatched keyword sets. The second half executes the example inside a settings context with a reporter, and has a separate branch for examples marked as expected failures. Validation and execution living in one body is what drives the nesting.
+
+History is quiet: 44 total commits, no bug-linked commits, no reverts, a bug-fix rate of 18%, and 5 distinct authors in the last 90 days. Review-comment density is low at 0.125. With 42 touches in the last year and a last change one day ago, this is live code.
+
+My recommendation: extract the validation block into a function that takes an example and the signature and returns the normalized keyword arguments. That is a clean seam, since the validation raises on bad input and returns nothing else it needs. The execution half then becomes much shallower, and the expected-failure handling can follow as its own extraction.
+
+**`test_function` and `reuse_existing_test_cases` — engine.py**
+
+These two share a file, `hypothesis/src/hypothesis/internal/conjecture/engine.py`, and therefore share file-level history: 46 total commits, no bug-linked commits, no reverts, a bug-fix rate of 17%, 6 distinct authors in the last 90 days, and a review-comment density of 0.67. Both were last changed today (zero days since last change), each with 39 touches in the last year. A reviewer opening this file is looking at the most recently modified code in the top five.
+
+<FunctionCard fn='test_function' file='hypothesis/src/hypothesis/internal/conjecture/engine.py' risk='3.34' band='critical' cc='53' nd='4' fo='41' touches='39' />
+
+`test_function` has a cyclomatic complexity of 53 with moderate nesting (4) and fan-out of 41. Its complexity comes from breadth of cases rather than depth. The excerpt shows an inner helper that handles backend-cannot-proceed scopes (verified, exhausted, and discarded test cases, including a threshold for switching away from a backend), followed by a try block with separate handlers for keyboard interrupts, abort exceptions, backend failures, and a general catch-all that freezes data, reports stateful steps, and saves choices. There is also a comment about working around `return` in `finally` blocks as of Python 3.14, which suggests this function may need attention when interpreter versions change.
+
+I would extract the backend-cannot-proceed handler out of the closure into a method, since it mutates several engine attributes and is currently only reachable through the enclosing function. That makes the backend-switching policy unit-testable without driving a full test case through the exception paths.
+
+<MetricBar label='Cyclomatic Complexity' value='53' threshold='10' max='60' />
+
+<FunctionCard fn='reuse_existing_test_cases' file='hypothesis/src/hypothesis/internal/conjecture/engine.py' risk='3.32' band='critical' cc='31' nd='5' fo='23' touches='39' />
+
+`reuse_existing_test_cases` has a cyclomatic complexity of 31, nesting depth of 5, and fan-out of 23. The docstring and excerpt show it reloading saved test cases from the example database: a shrunk corpus and an unshrunk corpus, a downsampling step with a size factor that depends on whether the generate phase is enabled, deletion of entries that fail deserialization or are no longer interesting, and a fast-path flag tracking whether every shrunk entry was exact. The control flow is a single loop that tracks several booleans across iterations, which is a common source of nesting and branch count.
+
+My recommendation: separate corpus selection (sorting, sizing, sampling) from replay (the loop that runs each entry and prunes the database). Corpus selection has no dependency on the loop's flags, so it can come out as a function that returns the list and the shrunk-corpus size.
+
+Because both functions live in the same file and both changed recently, I would review them as one unit. A refactor of one could conflict with changes to the other.
+
+### `format` — __main__.py
+
+<FunctionCard fn='format' file='tooling/src/hypothesistooling/__main__.py' risk='3.33' band='critical' cc='25' nd='5' fo='27' touches='98' />
+
+This one is repository tooling, not the library: it lives in `tooling/src/hypothesistooling/__main__.py`. It has the lowest complexity of the five (cyclomatic complexity 25, nesting depth 5, fan-out 27), but the highest churn by a wide margin, with 98 touches in the last year against 39 to 43 for the others. Its file has 107 total commits, 5 distinct authors in the last 90 days, a bug-fix rate of 9%, and one revert.
+
+From the excerpt, the function sorts changed files by type (docs, Python, Rust), conditionally runs a workflow autofixer, strips redundant coverage pragmas by rewriting each file with a standard header, then invokes a series of formatters and linters. It reads and rewrites files inline within the same function that orchestrates the tools.
+
+The single revert is the one non-zero revert count among the five files, and I would not read much into one event. The churn is the more useful signal: a function changed 98 times in a year is where each new formatter or file type lands. I would split it into a file-classification step, a header-and-pragma rewrite step, and a tool-invocation step, so that adding another formatter touches only the last of those.
+
+The tooling directory is also a candidate for a different review standard than the library. Failures here affect contributors' workflow rather than users' test runs.
+
+## Where to start
+
+I would take them in this order:
+
+1. `_from_type`, because it has the highest activity-weighted risk score, the widest fan-out, and a comment in its own source acknowledging a blocked refactor. Extracting the per-type-kind branches is the highest-leverage change in this list.
+2. `execute_explicit_examples`, because separating validation from execution is a small, well-bounded extraction that removes the deepest nesting in the set.
+3. `test_function` and `reuse_existing_test_cases` together, since they share a file and both changed today. Do them in one pass to avoid merge conflicts.
+4. `format`, whose complexity is lowest of the five but whose 98 touches mean every contributor feels its shape.
+
+None of the five files shows bug-linked commits, and only the tooling file has a revert. These are review-priority and maintainability findings, not defect findings.
+
+One contrast is worth stating. The quiet-tier critical functions in `provider_conformance.py` score around 1.2 to 1.5 against 3.3 to 3.4 for the top five, with 4 touches in the last year and 67 days since last change. They are structural debt waiting for their next change, not this week's problem.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/HypothesisWorks/hypothesis
+cd hypothesis
+git checkout d772a4212f56e8f22d6ad753b0c6c5ea788cf4fd
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
