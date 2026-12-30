@@ -1,0 +1,116 @@
+---
+title: "Dask's array routines carry the highest activity risk — 5 functions to address first"
+titleSeo: "dask code health: routines.py leads the refactoring priority list"
+description: "Four of the five highest activity-weighted risk functions in dask/dask live in dask/array/routines.py, and all five were last changed within the past 17 days."
+introContent: "One file, dask/array/routines.py, holds four of the five riskiest functions I found in dask, and every one was modified within the last 17 days. The pattern is a module-level concentration, not a single bad function."
+pubDate: 2026-12-30
+tags: ["oss", "python", "refactoring", "code-health"]
+draft: true
+repo: "dask/dask"
+commit: "c513d21c964594bf0e0bb0fbe6e9ecc3ac71fba4"
+language: "python"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-30T10:27:54Z"
+clone_depth: 238
+topRisk: 2.39
+topFunction: "histogramdd"
+topFile: "dask/array/routines.py"
+qaSection:
+  - question: "What makes the fan-out of 30 in histogramdd a problem in dask?"
+    answer: "Fan-out is the count of distinct functions a function calls directly. A value of 15 or more is already a strong coupling signal, and `histogramdd` calls 30. That means a change to any of those callees, or to what `histogramdd` expects from them, can alter its behavior, and in Python the types involved are resolved at runtime, so the coupling is often wider than the call count shows. It also makes the function hard to test in isolation, because a useful test has to account for many collaborators at once."
+  - question: "How do I reduce cyclomatic complexity in python?"
+    answer: "The main technique is extract-method combined with decompose-conditional: pull each cluster of related branches into a named helper so the parent function reads as a sequence of steps. As a rule of thumb, I would plan a split once complexity passes 15 and treat anything above 30 as urgent. A concrete first step in dask is `cov`, where the frequency-weights and analytic-weights validation blocks are near-duplicates; moving them into one shared helper removes a visible chunk of the 27 paths in a single change. For `histogram` and `histogramdd`, a shared helper for resolving bins and range would do the same."
+  - question: "Is dask actively maintained?"
+    answer: "The data says yes for the code I analyzed. All five top hotspots are in the active tier, and the four functions in `dask/array/routines.py` were each touched 10 times in the last year and last changed 0 days ago. `assign` in `dask/dataframe/dask_expr/_collection.py` was touched 26 times in the last year and last changed 17 days ago. Overall, 1,693 of 3,444 functions are in active code. Active development and high structural complexity coexist here, which is why this list is about where to spend review effort and not about project health."
+  - question: "Which functions in dask are structural debt rather than live risk?"
+    answer: "The quiet-tier functions, which are not changing right now. They are outside my top five, so they belong in a refactoring backlog behind the array routines."
+  - question: "How do I reproduce this analysis?"
+    answer: "Clone dask/dask, run `git checkout c513d21`, then run `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain` from the repository root. The CLI is on GitHub under the hotspots project. On your own repository, you can run `hotspots` with no configuration to rank its files, rather than the functions covered in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with cyclomatic complexity 80 that has not been touched in two years scores lower than one with complexity 20 that changes every week, because the dormant one has lower near-term regression risk. That ordering directs refactoring effort at code where a mistake is most likely to be introduced right now, not just at code that looks complicated in the abstract."
+---
+
+Four of the top five hotspots in dask/dask sit in one file, `dask/array/routines.py`: `histogramdd`, `histogram`, `gradient`, and `cov`. All four carry an activity-weighted risk score between 2.30 and 2.39, all sit in the critical band, and all four were modified 0 days ago, which marks this as actively changing code. The analysis covers 3,444 functions, 341 of them critical, and the fifth hotspot, `assign` in `dask/dataframe/dask_expr/_collection.py`, is the only one from outside that module. If you are about to touch the array routines, I would treat the whole file as the unit of review, not any single function.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `histogramdd` | dask/array/routines.py | 2.4 | 36 | 3 | 30 |
+| `histogram` | dask/array/routines.py | 2.4 | 30 | 3 | 26 |
+| `gradient` | dask/array/routines.py | 2.3 | 18 | 3 | 21 |
+| `cov` | dask/array/routines.py | 2.3 | 27 | 2 | 15 |
+| `assign` | dask/dataframe/dask_expr/_collection.py | 2.3 | 16 | 4 | 15 |
+
+<BandChart active='1693' quiet='1751' />
+
+Of the 3,444 functions I analyzed, 1,693 sit in active code and 1,751 are quiet. All five of my top hotspots are in the active tier, so this list is about code that is being changed now, not dormant structural debt. The quiet tier does contain larger structures, which I come back to at the end.
+
+## The routines.py concentration
+
+The four `routines.py` functions share the same file-level history, which is worth stating once instead of four times. Each shows 10 touches in the last year, a bug-fix rate of 30%, no reverts, no bug-linked commits, 2 distinct authors in the last 90 days, and a pull-request review comment density of 0.8. A 30% bug-fix rate on 10 commits is a modest historical signal. It does not say any of these functions is defective, but it does say a third of the commits to this file were fixes, so I would not treat changes here as routine. The file-level numbers are identical across the four because they describe the file, not the function. What separates the functions is their structure.
+
+### `histogramdd` — routines.py
+
+<FunctionCard fn='histogramdd' file='dask/array/routines.py' risk='2.39' band='critical' cc='36' nd='3' fo='30' touches='10' />
+
+This is the highest-ranked function in the analysis, with an activity-weighted risk score of 2.39. It is the blocked, multi-dimensional variant of the NumPy routine of the same name, and the source excerpt shows why it is complicated: the docstring alone spells out chunking constraints (chunking only along the row axis, weights chunked identically to the sample, errors if coordinate groupings straddle a chunk boundary) and several accepted shapes for both the sample and the bin specification. Cyclomatic complexity of 36 is well past the moderate range, and a fan-out of 30 means it calls 30 distinct functions. In Python, where those calls resolve at runtime, that coupling is likely broader than the number suggests.
+
+<MetricBar label='Fan-out' value='30' threshold='15' max='40' />
+
+I would start with `histogramdd` because it combines the highest score in the list with the highest fan-out of the four routines functions, and it was last changed 0 days ago. My recommendation is to separate input normalization (sample shape, bins and range interpretation, weights and chunk compatibility checks) from the graph-construction step. The validation branches are the natural extraction targets, and each one becomes an independently testable unit.
+
+### `histogram` — routines.py
+
+<FunctionCard fn='histogram' file='dask/array/routines.py' risk='2.37' band='critical' cc='30' nd='3' fo='26' touches='10' />
+
+`histogram` is the one-dimensional counterpart, with an activity-weighted risk score of 2.37, cyclomatic complexity of 30, and fan-out of 26. The docstring describes several behaviors that branch on input: bins as an integer versus a sequence, a required range when bins is a count, density versus normed handling, delayed versus concrete bin values, and optional weights that must match the block structure of the input. Each of those is a plausible source of the 30 execution paths. The two histogram functions share enough surface area that a change to one often implies a change to the other, so I would review them as a pair.
+
+My recommendation is to pull the bins-and-range resolution into a shared helper used by both `histogram` and `histogramdd`. That reduces duplicated branching and gives you one place to test the integer-bins, array-bins, and delayed-bins cases.
+
+### `gradient` — routines.py
+
+<FunctionCard fn='gradient' file='dask/array/routines.py' risk='2.33' band='critical' cc='18' nd='3' fo='21' touches='10' />
+
+`gradient` has lower cyclomatic complexity (18) than the histogram functions but a fan-out of 21, and the source excerpt shows where the branching goes. The first half of the function is argument handling: coercing the edge order, rejecting values above 2, normalizing the axis argument into a tuple, detecting duplicate axes, expanding the spacing argument to one entry per axis, and promoting boolean, integer, or small float dtypes to float. The second half is a loop over axes that validates chunk sizes against the edge order, computes per-block coordinate positions when spacing is an array, and builds the result with an overlapped map call. That is two distinct jobs in one body.
+
+I would split `gradient` into an argument-normalization step and a per-axis graph-building step. The validation half has no dependence on chunk layout beyond a size check, so it can be tested with plain inputs and no Dask scheduling involved.
+
+### `cov` — routines.py
+
+<FunctionCard fn='cov' file='dask/array/routines.py' risk='2.30' band='critical' cc='27' nd='2' fo='15' touches='10' />
+
+`cov` has the shallowest nesting of the four (2) but cyclomatic complexity of 27 and fan-out of 15. The source comments say it was copied almost verbatim from `np.cov`, with a note that some of NumPy's weight checks are deliberately omitted because they would be expensive on distributed arrays. That history is relevant: the structure is a flat sequence of guards on the dimensions of the input and on the frequency and analytic weights, followed by normalization logic. The complexity here comes from the count of independent checks, not from nesting, so each one is cheap to read but all of them add up to 27 paths that need test cases.
+
+My recommendation is lower-effort than for the others: extract the weight validation (the frequency-weights and analytic-weights blocks are near-mirror images) into one helper that takes the weight array and a label. That removes a visible duplication and cuts a meaningful number of branches.
+
+### `assign` — _collection.py
+
+<FunctionCard fn='assign' file='dask/dataframe/dask_expr/_collection.py' risk='2.29' band='critical' cc='16' nd='4' fo='15' touches='26' />
+
+The outlier in this list is `assign` in `dask/dataframe/dask_expr/_collection.py`. It has the lowest cyclomatic complexity of the five (16) but the deepest nesting (4), and it has the most activity: 26 touches in the last year and 17 days since last change. The file-level history is also different: a bug-fix rate of 50% across 26 commits and a review comment density of 3.14, against 0.8 for the routines file. Still no reverts and no bug-linked commits, so I read this as a file attracting a lot of discussion and a lot of fixes, not as evidence that `assign` itself is faulty.
+
+The source excerpt shows a loop over keyword pairs with a branch per value type: callable, scalar or series, co-aligned versus misaligned series, hashable constants, and dask arrays with shape and partition checks. It also carries mutable state across iterations, with a pending-arguments list that is flushed into the result at several points. That interplay between the accumulator and the branches is what pushes nesting to 4, and it is where I would expect ordering bugs to hide.
+
+My recommendation is to replace the type-dispatch chain with a small helper that classifies each value, then handle flushing in one place. The flush-pending-arguments logic appears in more than one branch, and consolidating it would remove the main nesting source.
+
+## Where to start
+
+I would start with `histogram` and `histogramdd` together, because they share the most structure, carry the two highest scores, and a shared bins-and-range helper pays off in both. Then I would take `gradient` and `cov` in whichever order matches upcoming feature work in `routines.py`, since both have clean extraction seams (argument normalization and weight validation respectively). `assign` is a separate track: it is in a different subsystem, it has the highest touch count, and its nesting is the thing to attack.
+
+For context, the largest raw structural numbers are not in this list, because the quiet tier holds code that is not being changed right now. The array routines come first because they are being changed now.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/dask/dask
+cd dask
+git checkout c513d21c964594bf0e0bb0fbe6e9ecc3ac71fba4
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
