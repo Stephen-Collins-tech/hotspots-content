@@ -1,0 +1,116 @@
+---
+title: "Astro's fetch-state.ts carries the highest activity risk — 5 functions to address first"
+titleSeo: "astro code health: fetch-state.ts dominates the refactoring priority list"
+description: "All five of the highest activity-weighted risk functions in withastro/astro live in a single file, packages/astro/src/core/fetch/fetch-state.ts, which was changed on the day of analysis."
+introContent: "Every one of the top five hotspots in withastro/astro sits in one file, fetch-state.ts, and that file was touched 54 times in the last year. I would treat it as a module to review, not as five separate functions."
+pubDate: 2026-12-31
+tags: ["oss", "typescript", "refactoring", "code-health"]
+draft: false
+repo: "withastro/astro"
+commit: "e586f14a5fa3c509b2e2ce1719ec40d98a26ee3b"
+language: "typescript"
+hotspots_version: "5.3.3"
+analyzed_at: "2026-12-31T10:20:37Z"
+clone_depth: 2440
+topRisk: 3.41
+topFunction: "createResult"
+topFile: "packages/astro/src/core/fetch/fetch-state.ts"
+qaSection:
+  - question: "What makes the fan-out of 17 in `createResult` and `getCsp` a problem in astro?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value of 15 or more is a strong signal of broad coupling. `createResult` and `getCsp` both have a fan-out of 17, which means each depends on a large number of collaborators and is exposed to changes in any of them. That makes them harder to test in isolation, because a test has to stub or construct many dependencies, and it makes ripple effects likelier when one collaborator changes. In `fetch-state.ts`, which was touched 54 times in the last year, that exposure is present on every change."
+  - question: "How do I reduce cyclomatic complexity in typescript?"
+    answer: "The most direct technique is extract-method: pull a self-contained branch or loop into its own named function. A complexity above 15 warrants splitting, and above 30 warrants immediate attention. For `createResult`, which has cyclomatic complexity 26, a first step is moving the Content Security Policy hashing block into a helper that returns the extra style and script hashes, which should remove a meaningful share of its branches. For `computeCurrentLocale`, which has cyclomatic complexity 18, decompose the conditional by locale source (server-island referer, pathname, route params) so each piece can be tested on its own."
+  - question: "Is astro actively maintained?"
+    answer: "Yes, based on the data I have. All five top functions are in the active tier, and the file they share, `fetch-state.ts`, was touched 54 times in the last year, with 0 days since its last change and 8 distinct authors in the last 90 days. Across the repo, 2,872 of 5,584 functions are in the active tier. Active development and structural debt are not mutually exclusive, and this analysis shows both: heavy ongoing change concentrated in a handful of complex functions."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis comes from the hotspots CLI on GitHub, run against commit e586f14 of withastro/astro. Run `git checkout e586f14`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repo, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity (cyclomatic complexity, nesting depth, and fan-out) with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score highest. A function with cyclomatic complexity 80 that hasn't been touched in two years scores much lower than one with cyclomatic complexity 20 that is touched every week, because the dormant one has lower near-term regression risk. This helps focus refactoring effort where it reduces the chance of introducing bugs now, rather than where code merely looks complicated in the abstract."
+---
+
+One file holds all five of my top hotspots in withastro/astro: `packages/astro/src/core/fetch/fetch-state.ts`. It has 54 touches in the last year, the latest 0 days before the analysis. The top function, `createResult`, has an activity-weighted risk score of 3.41, cyclomatic complexity 26 and fan-out 17, which makes it structurally complex and in changing code: a strong candidate for early review. The repo has 5,584 functions in total, 345 of them critical, and this one file takes the top five slots in the ranking.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `createResult` | packages/astro/src/core/fetch/fetch-state.ts | 3.4 | 26 | 4 | 17 |
+| `computeCurrentLocale` | packages/astro/src/core/fetch/fetch-state.ts | 3.3 | 18 | 5 | 7 |
+| `getCsp` | packages/astro/src/core/fetch/fetch-state.ts | 3.2 | 5 | 2 | 17 |
+| `getActionAPIContext` | packages/astro/src/core/fetch/fetch-state.ts | 3.1 | 2 | 1 | 8 |
+| `createAstroPagePartial` | packages/astro/src/core/fetch/fetch-state.ts | 3.1 | 1 | 1 | 13 |
+
+I analyzed commit e586f14 of withastro/astro. Out of 5,584 functions, 2,872 sit in the active tier and 2,712 in the quiet tier, so activity alone does not separate fetch-state.ts from the rest of the repo. What separates it is that structurally heavy functions and constant change are concentrated in the same place.
+
+<BandChart active='2872' quiet='2712' />
+
+The numbers that apply to the whole file are the same for all five functions, because they are file-level signals: 54 touches in the last year, 0 days since last change, 8 distinct authors in the last 90 days, a bug-fix rate of 41% across 54 commits, and 1 revert. None of the commits is linked to a bug through the bug-linking signal (the count is 0), and review comment density is 0. I read that as a busy, shared file with a meaningful share of fix commits, not as proof that any individual function is defective. A 41% bug-fix rate on a file that eight people have been changing recently is still a reason to look harder at what changes in it.
+
+The five functions fall into two groups. `createResult`, `computeCurrentLocale`, and `getCsp` are branchy or broadly coupled and carry the critical band. `getActionAPIContext` and `createAstroPagePartial` have almost no branching but wide coupling, and they matter because they define the shape of the objects handed to user code. All five are methods on what appears to be a per-request state object, so a change to any one of them can interact with the others through shared fields.
+
+### `createResult` — fetch-state.ts
+
+<FunctionCard fn='createResult' file='packages/astro/src/core/fetch/fetch-state.ts' risk='3.41' band='critical' cc='26' nd='4' fo='17' touches='54' />
+
+<MetricBar label='Cyclomatic Complexity' value='26' threshold='10' max='60' />
+
+I would start with `createResult` because it has the highest activity-weighted risk score in the repo (3.41), a critical band, and it was changed 0 days ago. From the excerpt, it builds the server-side render result for a page: it reads the manifest and environment, collects head elements such as links, scripts, and styles, optionally computes Content Security Policy hashes for inline styles and scripts (including renderer hydration scripts), resolves component metadata, builds the response object, and then assembles a large result object with many fields. With cyclomatic complexity 26, nesting depth 4, and fan-out 17, it has a lot of paths and a lot of collaborators.
+
+The CSP hashing block is the clearest candidate for extraction. It is a self-contained concern with three loops and a conditional guard, and it sits in the middle of a function whose main job is assembling a result. Pulling it into a helper that returns the extra style and script hashes would remove a chunk of the branching and make the hash logic testable without constructing a full manifest and environment. Because `createResult` is async and awaits several calls, That is another reason to shrink it before the next feature lands.
+
+### `computeCurrentLocale` — fetch-state.ts
+
+<FunctionCard fn='computeCurrentLocale' file='packages/astro/src/core/fetch/fetch-state.ts' risk='3.28' band='critical' cc='18' nd='5' fo='7' touches='54' />
+
+<MetricBar label='Max Nesting Depth' value='5' threshold='4' max='8' />
+
+`computeCurrentLocale` has cyclomatic complexity 18 and nesting depth 5, the deepest nesting among the five. Fan-out is lower (7), so the difficulty here is following the logic, not the coupling. From the excerpt, it determines the current locale from internationalization config and caches the result. It branches on whether the route is a server island (using the referer header), on whether a domain-based path applies, on fallback routes whose patterns match the URL, on 404 and 500 routes, and on locale values embedded in route params. It also falls back to a default locale depending on the configured strategy.
+
+A comment in the code cites an issue number next to the domain-pathname handling, which suggests this logic has had to cover edge cases. I would split it by source of locale: one function for the server-island referer path, one for pathname-based resolution, and one for params-based override. Each could then be tested with a table of inputs and expected locales. Nesting depth 5 across several interacting conditions is where subtle narrowing mistakes tend to hide, and this function is in a file that changed today.
+
+### `getCsp` — fetch-state.ts
+
+<FunctionCard fn='getCsp' file='packages/astro/src/core/fetch/fetch-state.ts' risk='3.15' band='critical' cc='5' nd='2' fo='17' touches='54' />
+
+<MetricBar label='Fan-Out' value='17' threshold='15' max='30' />
+
+`getCsp` is a different shape of problem. Cyclomatic complexity is only 5 and nesting depth 2, but fan-out is 17, and it still lands in the critical band. From the excerpt, it returns the CSP API exposed on the request context. It warns in production if CSP was used without being configured, defines a deduplicated fallback warning helper, queues operations until the SSR result exists, and returns an object with methods to insert directives, script and style resources, and script and style hashes.
+
+The risk here is coupling and ordering. Operations are applied immediately if the result exists and queued otherwise, so behavior depends on whether middleware or the page calls first. That timing dependency is not visible in the complexity numbers. My recommendation is to move the warning logic and the queue-or-apply logic into a small dedicated class or module so that `getCsp` becomes a thin factory, and to write tests for the before-result and after-result orderings explicitly.
+
+### `getActionAPIContext` — fetch-state.ts
+
+<FunctionCard fn='getActionAPIContext' file='packages/astro/src/core/fetch/fetch-state.ts' risk='3.10' band='high' cc='2' nd='1' fo='8' touches='54' />
+
+`getActionAPIContext` has cyclomatic complexity 2, nesting depth 1, and fan-out 8, and it is in the high band at an activity-weighted risk score of 3.10. I would not call it hard to read. It lazily builds and memoizes the context object passed to actions, using getters that delegate back to the state (cookies, client address, locale, locals, CSP, logger) and then adding provider getters dynamically. Its score comes from living in a file with constant change, not from structure.
+
+The practical concern is duplication. `createAstroPagePartial` builds a very similar set of getters for the page-level object, and both reach into the same state methods. When a new context field is added, the change likely needs to be made in more than one place. I would check whether the shared getters can come from one helper so a new field is added once.
+
+### `createAstroPagePartial` — fetch-state.ts
+
+<FunctionCard fn='createAstroPagePartial' file='packages/astro/src/core/fetch/fetch-state.ts' risk='3.09' band='high' cc='1' nd='1' fo='13' touches='54' />
+
+`createAstroPagePartial` has cyclomatic complexity 1 and nesting depth 1, with fan-out 13. It is straight-line code that assembles the page-level Astro global: redirect and rewrite helpers, a lazily created slots accessor, cookies, locale getters, response, site, action helpers, CSP, and logger. The one guard I can see is the redirect check that throws if a response has already been sent.
+
+This is the lowest-priority of the five on its own merits, but it belongs in the same review because it duplicates much of what `getActionAPIContext` assembles. My recommendation is modest: confirm by test that the page-level and action-level contexts expose the same values for the shared fields, so drift between them is caught before it reaches users.
+
+## Where to start
+
+I would review `fetch-state.ts` as a unit. Start with `createResult`: extract the CSP hash computation, since it is the most separable block and the function with the highest score. Next, split `computeCurrentLocale` by locale source, because nesting depth 5 and a prior issue reference in its comments suggest this is where edge cases accumulate. Then add ordering tests around `getCsp`. Finally, look at whether the shared getters in `getActionAPIContext` and `createAstroPagePartial` can be generated from one place.
+
+The file I would spend my effort on first is the one that changed today.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/withastro/astro
+cd astro
+git checkout e586f14a5fa3c509b2e2ce1719ec40d98a26ee3b
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
