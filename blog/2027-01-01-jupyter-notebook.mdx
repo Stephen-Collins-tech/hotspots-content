@@ -1,0 +1,108 @@
+---
+title: "Notebook's application-extension index.ts holds 4 of the top 5 hotspots"
+titleSeo: "jupyter/notebook code health: application-extension index.ts leads refactoring priority"
+description: "Four of the five highest activity-weighted risk functions in jupyter/notebook sit in packages/application-extension/src/index.ts, with the fifth in packages/application/src/shell.ts."
+introContent: "Four of the top five risk hotspots in jupyter/notebook live in a single file, packages/application-extension/src/index.ts. I would treat that file as one review unit instead of four separate tickets."
+pubDate: 2027-01-01
+tags: ["oss", "jupyter notebook", "refactoring", "code-health"]
+draft: true
+repo: "jupyter/notebook"
+commit: "895e75b9d4cb49537854fe266eeab8662183fdf4"
+language: "jupyter notebook"
+hotspots_version: "5.3.3"
+analyzed_at: "2027-01-01T10:53:20Z"
+clone_depth: 205
+topRisk: 1.76
+topFunction: "addTitle"
+topFile: "packages/application-extension/src/index.ts"
+qaSection:
+  - question: "What makes the fan-out of 17 in `addTitle` a problem in notebook?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value above roughly 15 is a strong signal of broad coupling. In `addTitle`, a fan-out of 17 means one closure touches DOM creation, command registration, a rename dialog, error display, and routing. That makes it hard to test in isolation, because each test has to set up or stub many collaborators, and a change to any of them can ripple into this function. Its cyclomatic complexity is only 9, so the problem is breadth of dependencies, not the number of branches."
+  - question: "How do I reduce fan-out in jupyter notebook's `addTitle`?"
+    answer: "The technique is extract-method, applied to the command registration. Move the duplicate and rename command definitions, including the rename dialog handling, into separate functions that receive the document manager, shell, translator, and router as parameters. A fan-out above 15 is a reasonable trigger for this kind of split, and doing it here should bring `addTitle` to about half its current 17 calls, leaving it responsible only for building the title element. As a first step you can extract the rename command's execute handler alone, since it is the largest single block."
+  - question: "Is notebook actively maintained?"
+    answer: "The data points to active development. All five top functions are in the active tier: the four in index.ts have 15 touches in the last year and were last changed 25 days ago, with 3 distinct authors in the last 90 days, and `add` in shell.ts has 6 touches and was last changed 20 days ago. Across the analysis, 122 of 214 functions are in the active tier. Active development and structural debt can coexist, and this list shows both: a busy file with a few high-coupling spots. The quiet-tier functions in buildutils/src/ensure-repo.ts, by contrast, have 3 touches in the last year and were last changed 52 days ago."
+  - question: "How do I reproduce this analysis?"
+    answer: "The hotspots CLI is on GitHub, and this analysis ran against commit 895e75b of jupyter/notebook. Run `git checkout 895e75b`, then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repo, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity with how much and how recently the file has changed, so functions that are both hard to understand and in changing code score the highest. This helps focus refactoring effort where it reduces the chance of introducing bugs now, not just where code looks complicated in the abstract."
+---
+
+Four of the five highest-ranked hotspots in jupyter/notebook sit in one file, packages/application-extension/src/index.ts, and all four are in code that is changing now: the file has been touched 15 times in the last year, most recently 25 days ago. Across 214 analyzed functions, 10 are critical and 122 are in the active tier. The top function, `addTitle`, has an activity-weighted risk score of 1.76 and a fan-out of 17, which makes it a strong candidate for early attention. I would start with `addTitle` because its coupling is broad and the file it lives in keeps changing.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `addTitle` | packages/application-extension/src/index.ts | 1.8 | 9 | 2 | 17 |
+| `add` | packages/application/src/shell.ts | 1.6 | 22 | 2 | 2 |
+| `resolveFactory` | packages/application-extension/src/index.ts | 1.5 | 6 | 1 | 4 |
+| `setTabTitle` | packages/application-extension/src/index.ts | 1.5 | 4 | 2 | 5 |
+| `resolveOpenWith` | packages/application-extension/src/index.ts | 1.5 | 5 | 1 | 10 |
+
+<BandChart active='122' quiet='92' />
+
+The tier split matters for how I read this list. 122 of the 214 functions are in the active tier, so the activity signal separates little by itself here; the differences between functions come from structure and from how concentrated the changes are. The five functions I cover below are all active, and four of them share one file and one history. That shared history is the main finding: they all show 15 touches in the last year, 25 days since last change, 3 distinct authors in the last 90 days, and a bug-fix rate of about 27% across 15 commits in the file. A change to one of these functions is very likely a change to the file, so I would plan the review around the file.
+
+I want to be careful about what the file-level history says. The file has no bug-linked commits and no reverts in the data. The bug-fix rate of about 27% is file-level context, not a verdict on any single function. The number I would weight more heavily is the pull request review comment density of 23.5, which is the highest in this set and suggests the file draws a lot of reviewer attention. None of this says the code is defective. It says the file is complex in places, busy, and worth a deliberate look.
+
+### `addTitle` — index.ts (application-extension)
+
+<FunctionCard fn='addTitle' file='packages/application-extension/src/index.ts' risk='1.76' band='critical' cc='9' nd='2' fo='17' touches='15' />
+
+<MetricBar label='Fan-out' value='17' threshold='15' max='25' />
+
+`addTitle` is the top hotspot, with an activity-weighted risk score of 1.76 and a critical band. Its cyclomatic complexity of 9 and nesting depth of 2 are modest. The driver is fan-out: 17 distinct functions called. From the source excerpt, the function is an async closure inside the title plugin's activation. It checks the current widget, builds an h1 element for the document title, and then registers the duplicate and rename commands, each with its own enablement check, execute handler, and description block. The rename handler also handles a dialog, error display, and router path matching.
+
+So one function is doing DOM construction, command registration, dialog handling, and routing. That is why the fan-out is high even though the branching is not. I cannot tell from the metrics alone how the closure is tested, but with this much coupling inside one closure, isolated tests would be hard to write.
+
+My recommendation: extract the command registration into a separate function that takes the document manager, shell, and translator as arguments, and pull the rename handler out as its own unit. That would separate the DOM title work from the command wiring and should cut the fan-out of `addTitle` by roughly half. Because this function is in active, frequently changed code, I would do it before the next feature touches the title plugin.
+
+### `add` — shell.ts (application)
+
+<FunctionCard fn='add' file='packages/application/src/shell.ts' risk='1.56' band='critical' cc='22' nd='2' fo='2' touches='6' />
+
+<MetricBar label='Cyclomatic Complexity' value='22' threshold='10' max='30' />
+
+`add` is the outlier in this list: a different file, and a different kind of risk. Its cyclomatic complexity is 22, the highest among the five, while its fan-out is only 2 and nesting depth 2. It has been touched 6 times in the last year and changed most recently 20 days ago. The shell file shows a bug-fix rate of 50% across 6 commits, with no bug-linked commits or reverts, and 2 distinct authors in the last 90 days. With only 6 commits, a 50% rate is three fix commits, so I would read it as a small-sample signal and not a trend.
+
+From the excerpt, `add` resolves a user-configured position for a widget, merges options, and then switches on the target area: top, menu, main, left, right, down, plus a default warning branch. The main-area branch contains its own guard, emits a change signal, and resolves a loaded promise. The down branch adjusts an icon. That is a dispatcher, and a switch like this accumulates paths each time a new area or special case is added. Every case is a test the function needs.
+
+My recommendation: keep `add` as the dispatcher but move the per-area logic into small handler methods, especially the main-area and down-area branches, which do more than delegate. That would take the complexity from 22 to something close to the number of areas, and each handler could be tested on its own.
+
+**`resolveFactory`, `setTabTitle` and `resolveOpenWith` — index.ts (application-extension)**
+
+<FunctionCard fn='resolveFactory' file='packages/application-extension/src/index.ts' risk='1.53' band='high' cc='6' nd='1' fo='4' touches='15' />
+
+<FunctionCard fn='setTabTitle' file='packages/application-extension/src/index.ts' risk='1.49' band='high' cc='4' nd='2' fo='5' touches='15' />
+
+<FunctionCard fn='resolveOpenWith' file='packages/application-extension/src/index.ts' risk='1.49' band='high' cc='5' nd='1' fo='10' touches='15' />
+
+`setTabTitle` is the odd one out in this group. From the excerpt, it sets the browser tab title from the current widget, handling console panels and document widgets separately and stripping the .ipynb suffix, and it reruns whenever the current widget changes. Its cyclomatic complexity of 4 and fan-out of 5 are low, so like the others its rank comes mostly from the file's activity.
+
+The other two belong together because they form a pair in the opener logic. `resolveFactory` reads the factory and open-with query parameters, falls back to a default factory, handles a legacy `default` value, and warns when a named factory does not exist. `resolveOpenWith` takes an open-with value and tries it as a widget factory name, then as a file type name, then as a file extension, and warns if nothing matches.
+
+In the two resolver functions the metrics are low: cyclomatic complexity of 6 and 5, nesting depth of 1. Their high rank comes from sitting in a file with 15 touches and 3 recent authors, not from internal tangles. I would not refactor either on structure alone. `resolveOpenWith` has a fan-out of 10, and its lookup chain of three resolution strategies is where a future change is most likely to land. Because it carries that chain, I would want table-driven tests covering a factory name, a file type name, a dotted extension, an undotted extension, and a non-matching value. That is a testing recommendation, not a rewrite.
+
+The legacy `default` handling in `resolveFactory` stands out to me as a compatibility shim, as the comment in the source indicates. It is worth asking whether links that used it are still in circulation, but the data cannot answer that.
+
+## Where to start
+
+I would start with `addTitle`: it has the highest activity-weighted risk score at 1.76, a fan-out of 17, and it lives in a file that keeps changing. Splitting its command registration and rename handler out would be the single most useful change in this list. Second, I would look at `add` in shell.ts, where a cyclomatic complexity of 22 in a dispatcher is the clearest case for breaking a switch into per-area handlers. The other three functions in index.ts I would handle through tests and small extractions rather than restructuring, because their own complexity is low and their rank comes mostly from the file's activity.
+
+The context-only functions are worth a brief mention. The high-band functions in buildutils/src/ensure-repo.ts are in the quiet tier, with 3 touches in the last year and 52 days since last change. That is structural debt with high blast radius when next touched, not live churn, so I would leave it behind the index.ts work.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/jupyter/notebook
+cd notebook
+git checkout 895e75b9d4cb49537854fe266eeab8662183fdf4
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
