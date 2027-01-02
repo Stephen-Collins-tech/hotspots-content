@@ -1,0 +1,124 @@
+---
+title: "ZooKeeper's quota CLI carries the highest activity risk — 5 functions to address first"
+titleSeo: "apache/zookeeper code health: SetQuotaCommand and the C client lead refactoring priority"
+description: "Three of the five highest-risk functions in apache/zookeeper sit in one Java file, SetQuotaCommand.java, with the other two in the C client's zookeeper.c connection loop."
+introContent: "Three of the top five hotspots in apache/zookeeper live in a single file, SetQuotaCommand.java, and all three were changed four days before this snapshot. The other two are the C client's event and connection loop, which are more complex on paper but were last changed 26 days before the snapshot."
+pubDate: 2027-01-02
+tags: ["oss", "java", "refactoring", "code-health"]
+draft: true
+repo: "apache/zookeeper"
+commit: "2af572864349715886bac92d494926ca53c71335"
+language: "java"
+hotspots_version: "5.3.3"
+analyzed_at: "2027-01-02T09:59:42Z"
+clone_depth: 107
+topRisk: 2.02
+topFunction: "checkOptionValue"
+topFile: "zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java"
+qaSection:
+  - question: "What makes the fan-out of 38 in createQuota a problem in zookeeper?"
+    answer: "Fan-out is the count of distinct functions a function calls directly, and a value above 15 is a strong signal of broad coupling. createQuota calls 38 of them, spanning the ZooKeeper client API, quota constants, the multi-operation helper, and the child and parent quota checks. That makes it hard to test in isolation, because most of those calls need a live or mocked ensemble, and a change to any of them can alter its behavior. It also sits in a file last changed 4 days ago, so the coupling is in code that is being edited now."
+  - question: "How do I reduce fan-out in java?"
+    answer: "Use extract-method to split the function along its natural phases, so each extracted piece calls only the dependencies it needs. Fan-out above 15 is worth a look and above 30 deserves prompt attention; cyclomatic complexity above 15 warrants splitting as well. For createQuota, a first step you can take today is to pull the validation calls (path exists, child quota check, parent quota check) into one method and the path-node creation loop into another. That should cut the fan-out of the original function by roughly half and leave the delicate atomic-creation logic isolated and testable."
+  - question: "Is zookeeper actively maintained?"
+    answer: "The data says yes for the parts I looked at. All five top functions are in the active tier: the three in SetQuotaCommand.java have 2 touches in the last year and were last changed 4 days before the snapshot, and the two in zookeeper.c have 8 touches in the last year with the latest change 26 days ago. Across the repo, 3,330 of 11,281 functions are in the active tier. Active development and structural debt are not mutually exclusive, and this snapshot shows both: 346 critical functions exist alongside recent, ongoing changes."
+  - question: "How do I reproduce this analysis?"
+    answer: "The analysis comes from the hotspots CLI, run against apache/zookeeper at commit 2af5728. Run `git checkout 2af5728` and then `npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain`. On your own repo, you can run `hotspots` with no configuration to rank its files, rather than the functions in this post."
+  - question: "What does activity-weighted risk mean?"
+    answer: "Activity-weighted risk combines structural complexity with how much and how recently the code has changed, so functions that are both hard to understand and in changing code score the highest. A function with cyclomatic complexity 80 that hasn't been touched in two years scores much lower than one with complexity 20 that is touched every week, because the complex-but-dormant function has lower near-term regression risk. This prioritization helps focus refactoring effort where it reduces the probability of bugs being introduced right now, not just where the code looks complicated in the abstract."
+---
+
+SetQuotaCommand.java holds 3 of the 5 highest-risk functions in apache/zookeeper (checkOptionValue, createQuota, and exec), and all three are in the active tier, last changed 4 days before this snapshot. That makes the file itself the review unit, not any one method: a change to option parsing, quota-node creation, or the command entry point lands in code that has just been edited by a single author. The repository has 11,281 functions, 346 of them critical; I would start with checkOptionValue (activity-weighted risk score of 2.02), then read the file top to bottom before touching any of its three functions in isolation.
+
+The table below ranks functions by **activity-weighted risk** — a score that multiplies structural complexity by recent commit frequency. A function that is both hard to understand (high cyclomatic complexity) and actively changing is a higher priority than one that is complex but untouched. CC = cyclomatic complexity (independent execution paths); ND = max nesting depth; FO = fan-out (distinct callees).
+
+## Top 5 Hotspots
+
+| Function | File | Risk | CC | ND | FO |
+|---|---|---|---|---|---|
+| `checkOptionValue` | zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java | 2.0 | 10 | 3 | 19 |
+| `createQuota` | zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java | 2.0 | 16 | 3 | 38 |
+| `check_events` | zookeeper-client/zookeeper-client-c/src/zookeeper.c | 1.9 | 27 | 6 | 22 |
+| `zookeeper_interest` | zookeeper-client/zookeeper-client-c/src/zookeeper.c | 1.9 | 37 | 5 | 30 |
+| `exec` | zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java | 1.9 | 9 | 2 | 15 |
+
+<BandChart active='3330' quiet='7951' />
+
+Most of the repo is quiet: 7,951 functions against 3,330 active. The top five are all in the active tier, which is what separates them from the many high-complexity functions nobody is currently editing. That combination is live regression risk rather than a backlog item.
+
+## SetQuotaCommand.java: one file, three hotspots
+
+The three functions share a file, a change date, and an author profile. Each has 2 touches in the last year, 4 days since last change, and 1 distinct author in the last 90 days. The file's history shows 2 commits in total, no bug-linked commits, no reverts, and no review comments recorded. So the historical signal is clean. What makes this file notable is the concentration of complexity in fresh code with a single owner and no review discussion on record. That is a statement about maintainability and review coverage, not about defects.
+
+The three functions also call each other: exec validates the path, builds a quota object, calls checkOptionValue, and then calls createQuota. A change in one is likely to need a matching change in another.
+
+### `checkOptionValue` — SetQuotaCommand.java
+
+<FunctionCard fn='checkOptionValue' file='zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java' risk='2.02' band='critical' cc='10' nd='3' fo='19' touches='2' />
+
+I would start with checkOptionValue because it has the highest activity-weighted risk score in the repo (2.02) and was last changed 4 days ago. Its cyclomatic complexity of 10 is moderate and its nesting depth of 3 is manageable. The fan-out of 19 is the outlier for a function that, from the excerpt, is mostly option validation.
+
+What the excerpt shows is four near-identical blocks, one per command-line flag (count, bytes, hard count limit, hard byte limit). Each parses a number, checks a range, sets a field on the quota object, and prints an error on failure. A single try/catch for number-format errors wraps all four. The structure is repetitive rather than tangled: the branching is a product of four similar cases, not of interacting conditions.
+
+My recommendation is to extract the parse-and-validate step into a small helper that takes the option name, the parsed bound, and a setter. That would collapse the four blocks to four short calls, cut the complexity by roughly half, and make the differing rules (count must be greater than zero, bytes may be zero) visible as data instead of buried in copy-pasted branches. One detail worth a test: the count error message is the same for both the soft and hard count limits, so a user cannot tell which flag failed.
+
+### `createQuota` — SetQuotaCommand.java
+
+<FunctionCard fn='createQuota' file='zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java' risk='2.01' band='critical' cc='16' nd='3' fo='38' touches='2' />
+
+<MetricBar label='Fan-out' value='38' threshold='15' max='45' />
+
+createQuota has the largest fan-out of the three at 38 distinct calls, with a cyclomatic complexity of 16 and nesting depth of 3. The excerpt shows it doing several jobs in sequence: verifying the target path exists, checking for conflicting quotas on child and parent paths, creating the parent quota nodes if absent, walking the path segments to create each intermediate node, and then creating the limit and stat nodes together in one multi-operation. The comments in the excerpt describe a specific edge case around an existing stat node without a limit node, handled by deleting and recreating it within the same multi. That is careful, stateful logic against a live ZooKeeper ensemble, and it is the kind of code where a small edit can change behavior in a way a unit test misses.
+
+Its 38-call fan-out means it is coupled to the ZooKeeper client API, the quota constants, the multi-operation helper, and the child and parent check functions at once. I would split it along the seams the comments already draw: a validation step (path exists, no conflicting quota), a node-scaffolding step (create the parent and path nodes), and an atomic limit-and-stat creation step. The first is pure checking, the second is idempotent creation that tolerates existing nodes, and the third carries the delicate multi-operation logic. Isolating the third makes its edge-case handling testable on its own.
+
+### `exec` — SetQuotaCommand.java
+
+<FunctionCard fn='exec' file='zookeeper-server/src/main/java/org/apache/zookeeper/cli/SetQuotaCommand.java' risk='1.93' band='critical' cc='9' nd='2' fo='15' touches='2' />
+
+exec is the smallest of the three: cyclomatic complexity of 9, nesting depth of 2, fan-out of 15, activity-weighted risk score of 1.93. It is the command entry point. From the excerpt it rejects paths under the quota subtree, initializes a quota object with sentinel values, delegates to checkOptionValue, and then calls createQuota if any quota flag was set. It maps exceptions to the CLI's own exception types.
+
+Two things stand out in the excerpt. First, the function returns false on every path I can see, including after a successful createQuota call, so the return value does not distinguish success from failure. I cannot tell from the data whether the CLI framework ignores it, so I would confirm that before changing anything. Second, the sentinel-value setup (four fields set to -1) is coupled to the way checkOptionValue overwrites them, which is one more reason to review the three functions together.
+
+## The C client: zookeeper.c
+
+The other two hotspots are in zookeeper-client/zookeeper-client-c/src/zookeeper.c. They share a file, so they share a history: 8 touches in the last year, 26 days since last change, 2 distinct authors in the last 90 days, and a bug-fix rate of 25% across 8 commits. No reverts are recorded. Two of eight commits being bug fixes is context for review priority, not evidence that either function is defective today.
+
+### `check_events` — zookeeper.c
+
+<FunctionCard fn='check_events' file='zookeeper-client/zookeeper-client-c/src/zookeeper.c' risk='1.94' band='critical' cc='27' nd='6' fo='22' touches='8' />
+
+check_events has a cyclomatic complexity of 27, a nesting depth of 6, and a fan-out of 22, with an activity-weighted risk score of 1.94. Its structural profile is heavier than anything in SetQuotaCommand.java, yet its risk score of 1.94 sits slightly below theirs.
+
+The excerpt shows a socket event handler that branches on the connection state and on which of read or write events are ready. It covers a non-blocking connect check via socket error state, an optional SSL connection path guarded by a compile-time flag, flushing the send queue on writable sockets, and reading and queuing responses on readable ones, with a further compile-time branch for SASL authentication. The repeated socket-error check appears in two separate blocks with the same comment and the same error path.
+
+Nesting depth of 6 combined with compile-time conditionals means there are build configurations where the function's shape changes. I would extract the non-blocking connect check into one helper used by both the SSL and plain paths, and pull the read handling, including the SASL branch, into its own function. Testing each extracted piece under the different build flags is then tractable.
+
+### `zookeeper_interest` — zookeeper.c
+
+<FunctionCard fn='zookeeper_interest' file='zookeeper-client/zookeeper-client-c/src/zookeeper.c' risk='1.94' band='critical' cc='37' nd='5' fo='30' touches='8' />
+
+<MetricBar label='Cyclomatic Complexity' value='37' threshold='10' max='45' />
+
+zookeeper_interest has the highest cyclomatic complexity in the top five at 37, with a nesting depth of 5 and a fan-out of 30. It is a public entry point that a caller uses to learn which socket and which events to wait on, and what timeout to use. The excerpt shows argument validation, deadline-overrun warnings, address updates, reconnection delay logic, server cycling, socket creation and configuration, and the connect call itself, with more handling past where the excerpt ends.
+
+That is connection management, timeout calculation, and socket setup in a single function. At 37 independent paths, full branch coverage would require at least 37 test cases, and the timing-dependent branches (delay after exhausting all servers, deadline overruns) are hard to exercise deterministically. I would separate the three concerns: a function that decides whether to delay and for how long, a function that selects the next server and opens a socket, and the remaining state-dependent interest computation. Start with the delay decision, since it is the most self-contained and the easiest to make testable by injecting the clock.
+
+## Where to start
+
+I would review SetQuotaCommand.java first, as one unit, starting with checkOptionValue. The changes there are 4 days old, the extraction is mechanical, and the single-author, no-review-comment history means a second pair of eyes is the cheapest risk reduction available. Then split createQuota along its validation, scaffolding, and atomic-creation seams.
+
+For the C client, zookeeper_interest is the bigger structural risk (37 paths against 27) and the better refactoring investment, but both functions sit in a file with a 25% bug-fix rate across its recent history, so I would add tests around their current behavior before extracting anything.
+
+## Reproduce This Analysis
+
+```bash
+git clone https://github.com/apache/zookeeper
+cd zookeeper
+git checkout 2af572864349715886bac92d494926ca53c71335
+npx @stephencollinstech/hotspots@5.3.3 analyze . --force --explain
+```
+
+To see which files to look at first in your own codebase, run `hotspots` in any local git repo — no configuration required. It ranks files rather than the functions in this report.
+
+_I use Hotspots to highlight structural and activity risk — not "bad code." I treat these findings as a prioritization aid, not a bug predictor. [Editorial policy →](https://github.com/Stephen-Collins-tech/hotspots-content#editorial-policy)_
