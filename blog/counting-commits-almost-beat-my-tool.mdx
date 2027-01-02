@@ -1,0 +1,74 @@
+---
+title: "I spent a year on a code risk tool. Counting commits did almost as well."
+category: "research-findings"
+description: "I built parsers, complexity metrics and a trained model to find the files most likely to need fixes. Then I tested them against counting commits and counting lines."
+pubDate: 2027-01-02
+author: "Stephen Collins"
+tags: ["research", "code-health", "git", "hotspots"]
+ogImage: "/og.png"
+summary: "Counting commits finds about as many soon-to-be-fixed files in the top 10 as the tool I spent a year building. Here is what I tested, what I deleted, and what the remaining formula is still good for."
+introContent: "The most useful thing I learned about finding risky code is that git already knows most of it."
+---
+
+You can get most of what my code risk tool does with one line of shell:
+
+```bash
+git log --since='1 year ago' --no-merges --format= --name-only | grep . | sort | uniq -c | sort -rn | head
+```
+
+That lists the files in a repository that changed most often in the last year. Skip the changelogs and lockfiles, and what's left is a good place to start. I spent most of 2026 building [hotspots](https://github.com/Stephen-Collins-tech/hotspots), which tries to answer a better version of the same question: which files should you look at first? It grew to about 44,600 lines of Rust. In December I cut it to 525, because the simple parts were doing the work.
+
+## The test
+
+I took 39 open-source projects, ranked the files in each one at a point in the past, and checked which files got a bug fix afterwards. Then I counted how many of each list's top 10 were among them.
+
+| Ranking | Top-10 files later fixed (average) |
+|---|---|
+| hotspots v7 | 7.4 |
+| Commits in the last year | 7.3 |
+| Lines in the file | 5.8 |
+| Days since last change | 4.7 |
+| Random order | 1.7 |
+
+Every ranking covered the same source files, so changelogs, lockfiles and generated code were already out.
+
+The gap between my tool and counting commits is too small to mean anything. If you only ever read the top 10, count commits.
+
+## What didn't earn its place
+
+**Complexity.** This was the original idea: parse every function, measure its branching and nesting, and flag the tangled ones. Across 131 projects, complexity did seem to improve the ranking. But when I compared files of similar size, the improvement disappeared. Complex files tend to be long files, and I had built parsers for a whole set of languages to learn roughly what `wc -l` would have told me.
+
+**A trained model.** hotspots could train a model on a repository's own history of bug fixes. I also tried one model shared across projects, then that shared model tuned to each repository. None of them reliably beat sorting files by length. I [removed the feature](https://github.com/Stephen-Collins-tech/hotspots-public-research/blob/main/docs/findings/F305-F310-F311-F313-trained-ranker-removed.md).
+
+I could have found both of these out much sooner. For too long I compared each new version with my previous version, when I should have been comparing it with a line count.
+
+## What's left
+
+The whole score is now one formula:
+
+```text
+score = commits / (commits + 3)  +  1 / (1 + days / 90)  +  lines / (lines + 200)
+```
+
+It adds up how often a file changed in the last year, how recently it changed, and how long it is. Each part runs from 0 to 1, so one enormous file can't swamp everything else.
+
+If commit counts tie it in the top 10, why keep it? Because of the rest of the list. Pick one file that was later fixed and one that wasn't: the formula puts the fixed one higher about 81% of the time, against 76% for commit count. Line count also manages 81%, but it does worse in the top 10. The formula is the only one of these that does well on both.
+
+That's a modest advantage, and I think it's worth about 525 lines of code. It wasn't worth 44,600.
+
+## What this doesn't show
+
+- I identified bug fixes from commit messages, which is imperfect. Big, busy files also collect fixes partly because they are big and busy.
+- These are active open-source projects with plenty of fixes. A small or quiet repository could look different.
+- I had already used 24 of the 39 projects to check an earlier version of the formula. The other 15 showed the same pattern.
+- I've measured where fixes land. I haven't shown that working from the list leads to fewer bugs.
+
+## If you're building something similar
+
+Write the dumbest version first, and keep it in every comparison you run. Mine would have been the shell command at the top of this post. It would have saved me most of a year.
+
+If you want the version with size and recency included, it's one command with nothing to configure:
+
+```bash
+npx @stephencollinstech/hotspots@latest
+```
